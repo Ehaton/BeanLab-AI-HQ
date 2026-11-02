@@ -1,0 +1,94 @@
+date,metric,value
+2026-10-03,Storage used TB,11.23
+2026-10-03,Services up,24
+2026-10-03,Gitea commits,6
+2026-10-04,Storage used TB,11.29
+2026-10-04,Services up,24
+2026-10-04,Gitea commits,8
+2026-10-05,Storage used TB,11.30
+2026-10-05,Services up,24
+2026-10-05,Gitea commits,0
+2026-10-06,Storage used TB,11.38
+2026-10-06,Services up,24
+2026-10-06,Gitea commits,0
+2026-10-07,Storage used TB,11.39
+2026-10-07,Services up,23
+2026-10-07,Gitea commits,1
+2026-10-08,Storage used TB,11.41
+2026-10-08,Services up,24
+2026-10-08,Gitea commits,6
+2026-10-09,Storage used TB,11.41
+2026-10-09,Services up,24
+2026-10-09,Gitea commits,1
+2026-10-10,Storage used TB,11.50
+2026-10-10,Services up,24
+2026-10-10,Gitea commits,9
+2026-10-11,Storage used TB,11.58
+2026-10-11,Services up,24
+2026-10-11,Gitea commits,9
+2026-10-12,Storage used TB,11.62
+2026-10-12,Services up,24
+2026-10-12,Gitea commits,0
+2026-10-13,Storage used TB,11.67
+2026-10-13,Services up,24
+2026-10-13,Gitea commits,4
+2026-10-14,Storage used TB,11.71
+2026-10-14,Services up,24
+2026-10-14,Gitea commits,1
+2026-10-15,Storage used TB,11.76
+2026-10-15,Services up,24
+2026-10-15,Gitea commits,2
+2026-10-16,Storage used TB,11.77
+2026-10-16,Services up,24
+2026-10-16,Gitea commits,3
+2026-10-17,Storage used TB,11.80
+2026-10-17,Services up,24
+2026-10-17,Gitea commits,1
+2026-10-18,Storage used TB,11.85
+2026-10-18,Services up,24
+2026-10-18,Gitea commits,3
+2026-10-19,Storage used TB,11.90
+2026-10-19,Services up,24
+2026-10-19,Gitea commits,6
+2026-10-20,Storage used TB,11.97
+2026-10-20,Services up,23
+2026-10-20,Gitea commits,9
+2026-10-21,Storage used TB,12.05
+2026-10-21,Services up,24
+2026-10-21,Gitea commits,4
+2026-10-22,Storage used TB,12.07
+2026-10-22,Services up,24
+2026-10-22,Gitea commits,3
+2026-10-23,Storage used TB,12.08
+2026-10-23,Services up,24
+2026-10-23,Gitea commits,8
+2026-10-24,Storage used TB,12.12
+2026-10-24,Services up,24
+2026-10-24,Gitea commits,7
+2026-10-25,Storage used TB,12.15
+2026-10-25,Services up,24
+2026-10-25,Gitea commits,1
+2026-10-26,Storage used TB,12.20
+2026-10-26,Services up,24
+2026-10-26,Gitea commits,5
+2026-10-27,Storage used TB,12.21
+2026-10-27,Services up,23
+2026-10-27,Gitea commits,6
+2026-10-28,Storage used TB,12.21
+2026-10-28,Services up,24
+2026-10-28,Gitea commits,1
+2026-10-29,Storage used TB,12.28
+2026-10-29,Services up,24
+2026-10-29,Gitea commits,5
+2026-10-30,Storage used TB,12.31
+2026-10-30,Services up,24
+2026-10-30,Gitea commits,9
+2026-10-31,Storage used TB,12.36
+2026-10-31,Services up,22
+2026-10-31,Gitea commits,7
+2026-11-01,Storage used TB,12.36
+2026-11-01,Services up,24
+2026-11-01,Gitea commits,4
+2026-11-02,Storage used TB,12.41
+2026-11-02,Services up,24
+2026-11-02,Gitea commits,1

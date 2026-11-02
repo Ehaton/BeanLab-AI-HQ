@@ -1,0 +1,272 @@
+// Vault access: everything HQ knows lives in plain Markdown files that Obsidian can open.
+// Frontmatter is a small YAML subset (scalars, inline [lists], quoted strings).
+import fs from "node:fs/promises";
+import path from "node:path";
+
+export const FOLDERS = {
+  projects: "Projects",
+  people: "People",
+  decisions: "Decisions",
+  signals: "Signals",
+  workflows: "Workflows",
+  runs: "Runs",
+  daily: "Daily",
+  metrics: "Metrics",
+};
+
+export class Vault {
+  constructor(root) {
+    this.root = path.resolve(root);
+  }
+
+  // Confine any caller-supplied (including model-supplied) path to the vault root.
+  resolve(rel) {
+    if (typeof rel !== "string" || rel.trim() === "") throw new Error("path is required");
+    let clean = rel.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!clean.toLowerCase().endsWith(".md") && !clean.toLowerCase().endsWith(".csv")) clean += ".md";
+    const abs = path.resolve(this.root, clean);
+    if (abs !== this.root && !abs.startsWith(this.root + path.sep)) throw new Error("path escapes the vault");
+    if (abs.split(path.sep).some((seg) => seg.startsWith(".") && seg.length > 1)) throw new Error("hidden paths are off limits");
+    return abs;
+  }
+
+  rel(abs) {
+    return path.relative(this.root, abs).split(path.sep).join("/");
+  }
+
+  async exists(rel) {
+    try { await fs.access(this.resolve(rel)); return true; } catch { return false; }
+  }
+
+  async read(rel) {
+    const abs = this.resolve(rel);
+    const raw = await fs.readFile(abs, "utf8");
+    const { data, body } = parseFrontmatter(raw);
+    const stat = await fs.stat(abs);
+    return { path: this.rel(abs), name: path.basename(abs, ".md"), data, body, raw, mtime: stat.mtime.toISOString() };
+  }
+
+  async write(rel, content) {
+    const abs = this.resolve(rel);
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.writeFile(abs, content, "utf8");
+    return this.rel(abs);
+  }
+
+  async writeNote(rel, data, body) {
+    return this.write(rel, stringifyFrontmatter(data, body));
+  }
+
+  async append(rel, text) {
+    const abs = this.resolve(rel);
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    let prefix = "";
+    try {
+      const cur = await fs.readFile(abs, "utf8");
+      if (cur.length && !cur.endsWith("\n")) prefix = "\n";
+    } catch { /* new file */ }
+    await fs.appendFile(abs, prefix + text + (text.endsWith("\n") ? "" : "\n"), "utf8");
+    return this.rel(abs);
+  }
+
+  async updateData(rel, patch) {
+    const note = await this.read(rel);
+    const data = { ...note.data, ...patch };
+    for (const [k, v] of Object.entries(patch)) if (v === null) delete data[k];
+    await this.writeNote(rel, data, note.body);
+    return { ...note, data };
+  }
+
+  async listFiles(dir = "") {
+    const out = [];
+    const start = dir ? path.resolve(this.root, dir) : this.root;
+    if (!start.startsWith(this.root)) return out;
+    const walk = async (d) => {
+      let entries;
+      try { entries = await fs.readdir(d, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (e.name.startsWith(".") || e.name === "node_modules") continue;
+        const abs = path.join(d, e.name);
+        if (e.isDirectory()) await walk(abs);
+        else if (e.name.endsWith(".md")) out.push(this.rel(abs));
+      }
+    };
+    await walk(start);
+    return out.sort();
+  }
+
+  async listNotes(dir) {
+    const files = await this.listFiles(dir);
+    const notes = await Promise.all(files.map((f) => this.read(f).catch(() => null)));
+    return notes.filter(Boolean);
+  }
+
+  async search(query, limit = 20) {
+    const q = String(query || "").toLowerCase().trim();
+    if (!q) return [];
+    const notes = await this.listNotes("");
+    const hits = [];
+    for (const n of notes) {
+      const hay = n.raw.toLowerCase();
+      const nameHit = n.name.toLowerCase().includes(q);
+      const idx = hay.indexOf(q);
+      if (!nameHit && idx < 0) continue;
+      const at = Math.max(0, idx);
+      hits.push({
+        path: n.path,
+        name: n.name,
+        score: (nameHit ? 10 : 0) + hay.split(q).length - 1,
+        excerpt: idx >= 0 ? n.raw.slice(Math.max(0, at - 80), at + 160).replace(/\s+/g, " ").trim() : n.body.slice(0, 200).replace(/\s+/g, " "),
+      });
+    }
+    return hits.sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  // ---- Tasks: Obsidian Tasks plugin syntax: "- [ ] text 📅 2026-11-02 ⏫" ----
+  async listTasks({ includeDone = false } = {}) {
+    const notes = await this.listNotes("");
+    const tasks = [];
+    for (const n of notes) {
+      if (n.path.startsWith(FOLDERS.runs + "/")) continue;
+      n.raw.split("\n").forEach((line, i) => {
+        const t = parseTaskLine(line);
+        if (!t) return;
+        if (t.done && !includeDone) return;
+        tasks.push({ ...t, id: `${n.path}#${i + 1}`, file: n.path, note: n.name, line: i + 1 });
+      });
+    }
+    return tasks;
+  }
+
+  async setTaskDone(id, done = true) {
+    const [file, lineStr] = String(id).split("#");
+    const lineNo = Number(lineStr);
+    const abs = this.resolve(file);
+    const lines = (await fs.readFile(abs, "utf8")).split("\n");
+    const line = lines[lineNo - 1];
+    if (!line || !parseTaskLine(line)) throw new Error(`no task at ${id}`);
+    const today = isoDate(new Date());
+    lines[lineNo - 1] = done
+      ? line.replace(/- \[ \]/, "- [x]").replace(/\s*✅ \d{4}-\d{2}-\d{2}/, "") + ` ✅ ${today}`
+      : line.replace(/- \[[xX]\]/, "- [ ]").replace(/\s*✅ \d{4}-\d{2}-\d{2}/, "");
+    await fs.writeFile(abs, lines.join("\n"), "utf8");
+    return parseTaskLine(lines[lineNo - 1]);
+  }
+
+  async addTask(text, { file, due, priority } = {}) {
+    const target = file || `${FOLDERS.daily}/${isoDate(new Date())}.md`;
+    let line = `- [ ] ${text.trim()}`;
+    if (priority === "high") line += " ⏫";
+    if (due) line += ` 📅 ${due}`;
+    if (!(await this.exists(target)) && target.startsWith(FOLDERS.daily + "/")) {
+      await this.write(target, dailyTemplate(path.basename(target, ".md")));
+    }
+    await this.append(target, line);
+    return { file: this.rel(this.resolve(target)), line };
+  }
+
+  // ---- Links for the graph view ----
+  async graph() {
+    const notes = await this.listNotes("");
+    const byName = new Map(notes.map((n) => [n.name.toLowerCase(), n]));
+    const nodes = notes.map((n) => ({ id: n.path, name: n.name, group: n.path.includes("/") ? n.path.split("/")[0] : "Notes" }));
+    const links = [];
+    for (const n of notes) {
+      for (const m of n.raw.matchAll(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g)) {
+        const target = byName.get(m[1].trim().toLowerCase()) || byName.get(path.basename(m[1].trim()).toLowerCase());
+        if (target && target.path !== n.path) links.push({ source: n.path, target: target.path });
+      }
+    }
+    return { nodes, links };
+  }
+
+  // ---- Metrics: Metrics/metrics.csv with date,metric,value ----
+  async metrics() {
+    let raw = "";
+    try { raw = await fs.readFile(this.resolve(`${FOLDERS.metrics}/metrics.csv`), "utf8"); } catch { return {}; }
+    const series = {};
+    for (const line of raw.split("\n").slice(1)) {
+      const [date, metric, value] = line.split(",").map((s) => s && s.trim());
+      if (!date || !metric || value === undefined || value === "") continue;
+      (series[metric] ||= []).push({ date, value: Number(value) });
+    }
+    for (const s of Object.values(series)) s.sort((a, b) => a.date.localeCompare(b.date));
+    return series;
+  }
+
+  async recordMetric(metric, value, date = isoDate(new Date())) {
+    if (!/^[\w .-]+$/.test(metric)) throw new Error("metric names may only use letters, numbers, space, dot, dash, underscore");
+    const rel = `${FOLDERS.metrics}/metrics.csv`;
+    if (!(await this.exists(rel))) await this.write(rel, "date,metric,value\n");
+    await this.append(rel, `${date},${metric},${Number(value)}`);
+  }
+}
+
+// ---------- helpers ----------
+
+export function isoDate(d) {
+  const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return z.toISOString().slice(0, 10);
+}
+
+export function dailyTemplate(date) {
+  return `---\ntype: daily\ndate: ${date}\n---\n# ${date}\n\n## Plan\n\n## Log\n\n## Tasks\n`;
+}
+
+export function parseTaskLine(line) {
+  const m = /^\s*[-*] \[( |x|X)\] (.+)$/.exec(line);
+  if (!m) return null;
+  let text = m[2];
+  const due = /📅 (\d{4}-\d{2}-\d{2})/.exec(text)?.[1] || null;
+  const doneOn = /✅ (\d{4}-\d{2}-\d{2})/.exec(text)?.[1] || null;
+  const priority = text.includes("⏫") || text.includes("🔺") ? "high" : text.includes("🔽") ? "low" : "normal";
+  text = text.replace(/[📅✅⏳🛫] \d{4}-\d{2}-\d{2}/gu, "").replace(/[⏫🔺🔼🔽]/gu, "").trim();
+  return { text, done: m[1] !== " ", due, doneOn, priority };
+}
+
+export function parseFrontmatter(raw) {
+  if (!raw.startsWith("---")) return { data: {}, body: raw };
+  const end = raw.indexOf("\n---", 3);
+  if (end < 0) return { data: {}, body: raw };
+  const block = raw.slice(raw.indexOf("\n") + 1, end);
+  const body = raw.slice(end + 4).replace(/^\r?\n/, "");
+  const data = {};
+  let listKey = null;
+  for (const line of block.split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const item = /^\s+-\s+(.*)$/.exec(line);
+    if (item && listKey) { data[listKey].push(parseScalar(item[1])); continue; }
+    const kv = /^([\w-]+):\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    const [, key, val] = kv;
+    if (val === "") { data[key] = []; listKey = key; continue; }
+    listKey = null;
+    data[key] = parseScalar(val);
+  }
+  for (const [k, v] of Object.entries(data)) if (Array.isArray(v) && v.length === 0) data[k] = "";
+  return { data, body };
+}
+
+function parseScalar(v) {
+  v = v.trim();
+  if (v.startsWith("[") && v.endsWith("]")) return v.slice(1, -1).split(",").map((s) => parseScalar(s)).filter((s) => s !== "");
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) return v.slice(1, -1);
+  if (v === "true") return true;
+  if (v === "false") return false;
+  if (v === "null" || v === "~") return null;
+  if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+  return v;
+}
+
+function fmtScalar(v) {
+  if (Array.isArray(v)) return `[${v.map(fmtScalar).join(", ")}]`;
+  if (typeof v === "string" && (/^[\s]|[\s]$|[:#\[\]{},"']/.test(v) || v === "" || /^(true|false|null|-?\d+(\.\d+)?)$/.test(v))) return JSON.stringify(v);
+  return String(v);
+}
+
+export function stringifyFrontmatter(data, body = "") {
+  const keys = Object.keys(data || {});
+  if (!keys.length) return body;
+  const lines = keys.map((k) => `${k}: ${fmtScalar(data[k])}`);
+  return `---\n${lines.join("\n")}\n---\n${body.startsWith("\n") ? body.slice(1) : body}`;
+}

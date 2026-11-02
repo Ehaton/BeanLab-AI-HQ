@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BeanLab HQ</title>
+  <meta name="description" content="Local-first headquarters for BeanLab: vault, plan, people, projects, metrics, workflows and an agent.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='32' rx='20' ry='28' transform='rotate(25 32 32)' fill='%238b7cf6'/%3E%3Cpath d='M24 12 C40 24 24 40 40 52' stroke='%231e1e24' stroke-width='5' fill='none'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div id="app">
+    <header class="topbar">
+      <div class="crumbs"><span class="brand">BeanLab</span><span class="sep">/</span><span id="crumb">Home</span></div>
+      <div class="top-right">
+        <button class="search-trigger" id="open-palette" aria-label="Search and commands"><span>Search or run a command</span><kbd>Ctrl K</kbd></button>
+        <div class="clock"><span id="clock-time">--:--</span><span id="clock-date"></span></div>
+        <button class="icon-btn" id="capture-btn" aria-label="Quick capture" title="Quick capture (c)"></button>
+        <button class="icon-btn" id="theme-btn" aria-label="Toggle theme" title="Toggle theme"></button>
+      </div>
+    </header>
+
+    <nav class="weekstrip" aria-label="Week">
+      <div class="days" id="days"></div>
+      <div class="chips">
+        <button class="chip" id="chip-inbox"><span class="chip-ico"></span><span><b>Needs you</b><small id="chip-inbox-n">–</small></span></button>
+        <button class="chip" id="chip-auto"><span class="chip-ico"></span><span><b>Automations</b><small id="chip-auto-n">–</small></span></button>
+      </div>
+    </nav>
+
+    <main id="main" tabindex="-1"></main>
+
+    <nav class="dock" id="dock" aria-label="Apps"></nav>
+  </div>
+
+  <aside class="drawer" id="agent" aria-label="Agent" hidden>
+    <div class="drawer-head">
+      <div><span class="spark"></span><b>Agent</b><small id="agent-model"></small></div>
+      <div>
+        <button class="ghost sm" id="agent-reset" title="Start a new conversation">New chat</button>
+        <button class="icon-btn sm" id="agent-close" aria-label="Close agent"></button>
+      </div>
+    </div>
+    <div class="chat" id="chat" aria-live="polite"></div>
+    <form class="composer" id="composer">
+      <textarea id="prompt" rows="2" placeholder="Ask about the vault, or tell HQ what to do…"></textarea>
+      <button class="primary" type="submit" id="send">Send</button>
+    </form>
+  </aside>
+
+  <aside class="drawer note-drawer" id="note" aria-label="Note" hidden>
+    <div class="drawer-head">
+      <div class="note-title"><span class="dot"></span><b id="note-name"></b><small id="note-path"></small></div>
+      <div>
+        <button class="ghost sm" id="note-edit">Edit</button>
+        <button class="icon-btn sm" id="note-close" aria-label="Close note"></button>
+      </div>
+    </div>
+    <div class="note-body" id="note-body"></div>
+  </aside>
+
+  <div class="palette-wrap" id="palette" hidden>
+    <div class="palette" role="dialog" aria-label="Command palette">
+      <input id="palette-input" placeholder="Search notes, jump to a view, or ask the agent…" autocomplete="off">
+      <ul id="palette-list"></ul>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+services:
+  hq:
+    build: .
+    container_name: beanlab-hq
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: ${TZ:-America/New_York}
+    ports:
+      # Bind to the tailnet address (or 127.0.0.1 behind a reverse proxy), not 0.0.0.0 on the LAN.
+      - "${HQ_BIND:-127.0.0.1}:8787:8787"
+    volumes:
+      # Point this at the folder you open in Obsidian (synced with Syncthing, Obsidian Sync, or git).
+      - ${HQ_VAULT_DIR:-./vault}:/vault
