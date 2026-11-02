@@ -7,15 +7,16 @@ Status as of 2026-11-02. Tick items off as they land; keep "Now" short.
 HQ is installed on LXC 102 as `beanlab-hq` (systemd), served at `https://<livesync-host>.<tailnet>.ts.net:8443`,
 reading the whole vault (`HQ_VAULT_FOLDER` empty) with HQ's own notes under `HQ_HOME="BeanLab HQ"`.
 
-- [ ] Paste the tailnet policy change (beanlab-ops, branch `claude/amazing-faraday-wmsu6v`) into the Tailscale admin console:
+- [x] Paste the tailnet policy change (beanlab-ops, branch `claude/amazing-faraday-wmsu6v`) into the Tailscale admin console:
       LXC 102 → laptop `:27124`, llama `:443`, hermes-gateway `:8642`
 - [x] Add `OBSIDIAN_API_KEY`, `LLAMACPP_API_KEY`, `HERMES_AGENT_KEY` (`HERMES_AGENT_MODEL=muninn_research`) to `/etc/beanlab-hq.env`
 - [x] Check LiveSync: **end-to-end encryption is on** (v2, path obfuscation) and its connection settings are encrypted, so the CouchDB fallback can't be used as-is
-- [ ] Bind-mount the vault share into 102 read-only (`pct set 102 -mp1 /mnt/hermes-obsidian-vault,mp=/mnt/obsidian-vault,ro=1,backup=0`), give `hq` read access, and set `HQ_FALLBACK_DIR`
+- [x] Bind-mount the vault share into 102 read-only (`pct set 102 -mp1 /mnt/hermes-obsidian-vault,mp=/mnt/obsidian-vault,ro=1,backup=0`), give `hq` read access, and set `HQ_FALLBACK_DIR`
 - [ ] Rotate the Nous, Hermes and Obsidian API keys that were pasted into a chat session
 - [ ] Add `ANTHROPIC_API_KEY` / `NOUS_API_KEY` if wanted
-- [ ] `systemctl restart beanlab-hq`; check that the pill says **Live vault** and the agent answers with llama.cpp
+- [x] Verified 2026-11-02: HQ is **Live vault** (662 notes from the laptop); the share fallback reads the same 662; llama.cpp and Hermes Agent answer through HQ over HTTPS
 - [ ] First live test of Claude and Nous Portal (only tested against mocks so far); confirm Nous model IDs from `/v1/models`
+- [ ] Paste the cleaned-up tailnet policy (beanlab-ops `bff2ead`: dead hosts pruned, new aliases)
 - [ ] Decide on `HQ_TOKEN` (optional extra secret on top of the tailnet ACL)
 
 ## Next
