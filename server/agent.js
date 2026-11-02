@@ -8,15 +8,17 @@ const MAX_TURNS = Number(process.env.HQ_MAX_TOOL_TURNS || 12);
 const SYSTEM = `You are the agent inside BeanLab HQ, a local-first headquarters for one person's homelab, projects, people, content and metrics.
 Everything you know lives in an Obsidian vault of Markdown files. Use the tools to look things up before answering; do not guess at what the vault contains.
 
-Vault layout:
-- Projects/  one note per project (frontmatter: status, progress 0-100, due, area). Tasks are checkbox lines.
-- People/    one note per person (frontmatter: org, role, next_action, follow_up, state).
-- Decisions/ things waiting on the owner (frontmatter: status open|resolved|snoozed, kind, due).
-- Signals/   saved content and ideas worth keeping (frontmatter: source, url, score, saved).
-- Workflows/ scheduled automations; the note body is the instruction you follow when it runs.
-- Runs/      receipts of past workflow runs.
-- Daily/     YYYY-MM-DD daily notes with ## Plan, ## Log, ## Tasks.
-- Metrics/metrics.csv  date,metric,value rows.
+HQ's own notes (structured, created and maintained by HQ):
+- ${FOLDERS.projects}/  one note per project (frontmatter: status, progress 0-100, due, area). Tasks are checkbox lines.
+- ${FOLDERS.people}/    one note per person (frontmatter: org, role, next_action, follow_up, state).
+- ${FOLDERS.decisions}/ things waiting on the owner (frontmatter: status open|resolved|snoozed, kind, due).
+- ${FOLDERS.signals}/   saved content and ideas worth keeping (frontmatter: source, url, score, saved).
+- ${FOLDERS.workflows}/ scheduled automations; the note body is the instruction you follow when it runs.
+- ${FOLDERS.runs}/      receipts of past workflow runs.
+- ${FOLDERS.daily}/     YYYY-MM-DD daily notes with ## Plan, ## Log, ## Tasks.
+- ${FOLDERS.metrics}/metrics.csv  date,metric,value rows.
+
+Everything else in the vault is the owner's own notes. Search and read them freely (search_notes, list_notes with any folder, read_note); only edit them when asked.
 
 Conventions:
 - Tasks use Obsidian Tasks syntax: "- [ ] text 📅 YYYY-MM-DD", "⏫" for high priority.
@@ -38,7 +40,7 @@ export const TOOLS = [
   },
   {
     name: "list_notes",
-    description: "List notes in one vault folder with their frontmatter. Folder is one of Projects, People, Decisions, Signals, Workflows, Runs, Daily.",
+    description: "List notes in a vault folder with their frontmatter. Use an HQ folder name (Projects, People, Decisions, Signals, Workflows, Runs, Daily) or any folder path in the vault.",
     input_schema: { type: "object", properties: { folder: { type: "string" } }, required: ["folder"], additionalProperties: false },
   },
   {
@@ -130,8 +132,10 @@ async function runTool(vault, name, input) {
     case "search_notes":
       return vault.search(input.query);
     case "list_notes": {
-      const folder = Object.values(FOLDERS).find((f) => f.toLowerCase() === String(input.folder).toLowerCase());
-      if (!folder) throw new Error(`unknown folder ${input.folder}`);
+      // HQ folder names ("Projects") map to their real location; anything else is a vault folder path.
+      const want = String(input.folder).replace(/^\/+|\/+$/g, "");
+      const folder = Object.entries(FOLDERS).find(([k, f]) => [k, f.split("/").pop(), f].some((x) => x.toLowerCase() === want.toLowerCase()))?.[1] || want;
+      if (folder.split("/").some((seg) => seg === ".." || seg.startsWith("."))) throw new Error("folder must be inside the vault");
       const notes = await vault.listNotes(folder);
       return notes.slice(-60).map((n) => ({ path: n.path, name: n.name, ...n.data }));
     }

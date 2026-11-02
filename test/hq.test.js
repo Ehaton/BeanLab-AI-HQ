@@ -145,7 +145,7 @@ function fakeFetch(turns) {
 }
 
 test("base URLs are normalised to /v1", () => {
-  assert.equal(normalizeBaseURL("https://llama.tail5475a4.ts.net"), "https://llama.tail5475a4.ts.net/v1");
+  assert.equal(normalizeBaseURL("https://llama.your-tailnet.ts.net"), "https://llama.your-tailnet.ts.net/v1");
   assert.equal(normalizeBaseURL("http://h:8642/v1/"), "http://h:8642/v1");
   assert.equal(normalizeBaseURL("http://h/v1/chat/completions"), "http://h/v1");
 });
@@ -365,4 +365,28 @@ test("LiveSync: incremental changes, deletions, encrypted databases are refused"
   assert.deepEqual(next.files, [{ rel: "Projects/Phone Edit.md", deleted: true, mtime: 2 }]);
   const enc = fakeCouch([{ _id: "h:+x1", type: "leaf", data: "%~garbled" }, { _id: "f:abc", path: "Secret.md", type: "plain", children: ["h:+x1"], mtime: 1 }]);
   await assert.rejects(new LiveSyncSource({ url: "http://c", db: "vaultdb", user: "u", password: "p", fetchImpl: enc.fetch }).changes("0"), EncryptedVaultError);
+});
+
+test("agent can list any vault folder, not just HQ's", async () => {
+  const v = await tmpVault();
+  await v.write("Notes/Homelab/Router.md", "---\nhost: networkbean\n---\n# Router\n");
+  const client = fakeClient([
+    { stop_reason: "tool_use", content: [
+      { type: "tool_use", id: "t1", name: "list_notes", input: { folder: "Notes/Homelab" } },
+      { type: "tool_use", id: "t2", name: "list_notes", input: { folder: "../etc" } },
+    ] },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] },
+  ]);
+  await new Agent(v, { client }).run({ message: "x" });
+  const results = client.calls[1].messages.at(-1).content;
+  assert.match(results[0].content, /Router/);
+  assert.equal(results[1].is_error, true);
+});
+
+test("HQ_HOME puts HQ's folders under one prefix", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync(process.execPath, ["-e", "import('./server/vault.js').then(m => console.log(JSON.stringify(m.FOLDERS)))"], { env: { ...process.env, HQ_HOME: "BeanLab HQ/" }, cwd: new URL("..", import.meta.url) }).toString();
+  const f = JSON.parse(out);
+  assert.equal(f.daily, "BeanLab HQ/Daily");
+  assert.equal(f.projects, "BeanLab HQ/Projects");
 });

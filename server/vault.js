@@ -3,15 +3,19 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+// HQ's own structured notes live under HQ_HOME (e.g. "BeanLab HQ"); everything else in the vault is
+// still read, searched, linked and available to the agent. Empty HQ_HOME = these folders at the root.
+export const HQ_HOME = String(process.env.HQ_HOME || "").replace(/^\/+|\/+$/g, "");
+const home = (name) => (HQ_HOME ? `${HQ_HOME}/${name}` : name);
 export const FOLDERS = {
-  projects: "Projects",
-  people: "People",
-  decisions: "Decisions",
-  signals: "Signals",
-  workflows: "Workflows",
-  runs: "Runs",
-  daily: "Daily",
-  metrics: "Metrics",
+  projects: home("Projects"),
+  people: home("People"),
+  decisions: home("Decisions"),
+  signals: home("Signals"),
+  workflows: home("Workflows"),
+  runs: home("Runs"),
+  daily: home("Daily"),
+  metrics: home("Metrics"),
 };
 
 export class Vault {
@@ -99,7 +103,7 @@ export class Vault {
       let entries;
       try { entries = await fs.readdir(d, { withFileTypes: true }); } catch { return; }
       for (const e of entries) {
-        if (e.name.startsWith(".") || e.name === "node_modules") continue;
+        if (e.name.startsWith(".") || e.name === "node_modules") continue; // .obsidian, .trash, .git
         const abs = path.join(d, e.name);
         if (e.isDirectory()) await walk(abs);
         else if (e.name.endsWith(".md")) out.push(this.rel(abs));
@@ -184,7 +188,11 @@ export class Vault {
   async graph() {
     const notes = await this.listNotes("");
     const byName = new Map(notes.map((n) => [n.name.toLowerCase(), n]));
-    const nodes = notes.map((n) => ({ id: n.path, name: n.name, group: n.path.includes("/") ? n.path.split("/")[0] : "Notes" }));
+    const groupOf = (p) => {
+      const inner = HQ_HOME && p.startsWith(HQ_HOME + "/") ? p.slice(HQ_HOME.length + 1) : p;
+      return inner.includes("/") ? inner.split("/")[0] : "Notes";
+    };
+    const nodes = notes.map((n) => ({ id: n.path, name: n.name, group: groupOf(n.path) }));
     const links = [];
     for (const n of notes) {
       for (const m of n.raw.matchAll(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g)) {
@@ -192,7 +200,12 @@ export class Vault {
         if (target && target.path !== n.path) links.push({ source: n.path, target: target.path });
       }
     }
-    return { nodes, links };
+    const MAX = Number(process.env.HQ_GRAPH_MAX_NODES || 500);
+    if (nodes.length <= MAX) return { nodes, links, total: nodes.length };
+    const deg = new Map();
+    for (const l of links) { deg.set(l.source, (deg.get(l.source) || 0) + 1); deg.set(l.target, (deg.get(l.target) || 0) + 1); }
+    const keep = new Set([...nodes].sort((a, b) => (deg.get(b.id) || 0) - (deg.get(a.id) || 0)).slice(0, MAX).map((n) => n.id));
+    return { nodes: nodes.filter((n) => keep.has(n.id)), links: links.filter((l) => keep.has(l.source) && keep.has(l.target)), total: nodes.length };
   }
 
   // ---- Metrics: Metrics/metrics.csv with date,metric,value ----

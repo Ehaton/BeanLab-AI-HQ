@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Give BeanLab HQ its own CouchDB login for reading the LiveSync database (its fallback vault source).
-# Run as root on the CouchDB host (obsidian-livesync). It asks for the CouchDB admin login,
+# Run as root on the CouchDB host (the machine running Self-hosted LiveSync). It asks for the CouchDB admin login,
 # which is used only for these API calls and is not stored.
 #
 #   bash /opt/beanlab-hq/deploy/livesync-reader.sh
