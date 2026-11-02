@@ -252,6 +252,7 @@ function fakeObsidian(files) {
     if (u.pathname === "/search/") return new Response("[]", { status: 400 });
     const p = decodeURIComponent(u.pathname.replace(/^\/vault\/?/, ""));
     if (init.method === "PUT") { files[p] = { content: init.body, mtime: Date.now() }; state.puts.push(p); return new Response(null, { status: 204 }); }
+    if (init.method === "DELETE") { delete files[p]; (state.deletes ||= []).push(p); return new Response(null, { status: 204 }); }
     if (p === "" || p.endsWith("/")) {
       const names = new Set();
       for (const f of Object.keys(files)) if (f.startsWith(p)) { const rest = f.slice(p.length); names.add(rest.includes("/") ? rest.split("/")[0] + "/" : rest); }
@@ -419,4 +420,51 @@ test("folder share fallback: used before LiveSync, read-only, unmounted share is
   assert.match(s2.source, /LiveSync/);
   assert.match(s2.lastError, /empty \(not mounted\?\)/);
   couch.state.up = false;
+});
+
+test("writable vault share: HQ keeps writing while the laptop is away, and deletes go to the real vault", async () => {
+  const { dir, obs, mirror: base } = await mirrorSetup();
+  const share = await fs.mkdtemp(path.join(os.tmpdir(), "hq-share-rw-"));
+  await fs.mkdir(path.join(share, "Projects"), { recursive: true });
+  await fs.writeFile(path.join(share, "Projects", "Laptop.md"), "# Laptop\n\n- [ ] From the laptop\n");
+  const m = new VaultMirror({ dir, primary: base.primary, fallbacks: [new FolderSource({ dir: share, label: "Vault share (SMB)", writable: true })], log: () => {} });
+  const vault = new Vault(dir, { guard: m });
+
+  // Laptop up: writes still go through the Obsidian API, not the share.
+  assert.equal((await m.sync()).mode, "live");
+  await vault.addTask("Via the API", { file: "Projects/Laptop.md" });
+  assert.match(obs.files["Projects/Laptop.md"].content, /Via the API/);
+  assert.doesNotMatch(await fs.readFile(path.join(share, "Projects", "Laptop.md"), "utf8"), /Via the API/);
+
+  // Laptop away: the share is the vault, so writes land there.
+  obs.state.up = false;
+  const s = await m.sync();
+  assert.equal(s.mode, "fallback");
+  assert.equal(s.writable, true);
+  await vault.addTask("While the laptop sleeps", { file: "Projects/Laptop.md" });
+  assert.match(await fs.readFile(path.join(share, "Projects", "Laptop.md"), "utf8"), /- \[ \] While the laptop sleeps/);
+  await vault.write("Inbox idea.md", "# Idea\n");
+  assert.equal(await fs.readFile(path.join(share, "Inbox idea.md"), "utf8"), "# Idea\n");
+  assert.deepEqual((await fs.readdir(share)).filter((n) => n.startsWith(".")), []); // no temp files left behind
+  await vault.remove("Inbox idea.md");
+  await assert.rejects(fs.access(path.join(share, "Inbox idea.md")));
+  assert.equal(await vault.exists("Inbox idea.md"), false);
+  await assert.rejects(vault.write("../escape.md", "x"));
+
+  // Laptop back: deletes go through the API.
+  obs.state.up = true;
+  await m.sync();
+  await vault.remove("Projects/Laptop.md");
+  assert.deepEqual(obs.state.deletes, ["Projects/Laptop.md"]);
+});
+
+test("a read-only share stays read-only", async () => {
+  const { dir, obs, mirror: base } = await mirrorSetup();
+  const share = await fs.mkdtemp(path.join(os.tmpdir(), "hq-share-ro-"));
+  await fs.writeFile(path.join(share, "Note.md"), "# Note\n");
+  const m = new VaultMirror({ dir, primary: base.primary, fallbacks: [new FolderSource({ dir: share })], log: () => {} });
+  obs.state.up = false;
+  const s = await m.sync();
+  assert.equal(s.writable, false);
+  await assert.rejects(new Vault(dir, { guard: m }).write("Note.md", "x"), ReadOnlyError);
 });

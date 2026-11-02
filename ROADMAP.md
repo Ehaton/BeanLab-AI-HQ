@@ -18,8 +18,10 @@ reading the whole vault (`HQ_VAULT_FOLDER` empty) with HQ's own notes under `HQ_
 - [ ] First live test of Claude and Nous Portal (only tested against mocks so far); confirm Nous model IDs from `/v1/models`
 - [ ] Paste the cleaned-up tailnet policy (beanlab-ops `bff2ead`: dead hosts pruned, new aliases)
 - [x] Map HQ onto the real vault: `HQ_LAYOUT=numbered-para` (types, templates, daily notes, clippings, inbox, Open Issues, `Hermes-Inbox` drops, agent rules)
-- [ ] Delete the three empty `BeanLab HQ/Daily/2026-11-0{1,2,3}.md` stubs the first version created (HQ now uses `01-Personal/Daily-Notes`)
-- [ ] Hermes clip filing (`hermes_rag.py organize --apply`) hasn't run since 2026-11-01: 84 clips unfiled. Schedule it again (HQ flags it in Needs you)
+- [x] Delete the three empty `BeanLab HQ/Daily/2026-11-0{1,2,3}.md` stubs the first version created
+- [x] Fix Hermes clip filing: `organize` crashed on empty replies from the reasoning filing model; now 16k-token budget, empty/failed batches skipped, new topic folders when ≥3 clips agree, stale clips → `Unsorted/` after 14 days. Backlog 84 → 7
+- [x] HQ writes to the vault share (the NAS folder the laptop opens) while the laptop is away (`HQ_FALLBACK_WRITABLE=1`)
+- [ ] Restart LXC 102 once to apply the read-write share mount (pending in Proxmox; restarts CouchDB/LiveSync for a few seconds)
 - [ ] Decide on `HQ_TOKEN` (optional extra secret on top of the tailnet ACL)
 
 ## Next
@@ -60,4 +62,4 @@ reading the whole vault (`HQ_VAULT_FOLDER` empty) with HQ's own notes under `HQ_
 - [x] Whole-vault reading, with HQ's own folders under `HQ_HOME`
 - [x] Tailnet-only HTTPS deployment: LXC installer, hardened systemd unit, `tailscale serve`
 - [x] Vault layout profiles: notes found by type, created from the vault's templates, agent rules from AGENTS.md
-- [x] Test suite (35 tests)
+- [x] Test suite (37 tests)

@@ -46,8 +46,15 @@ export class VaultMirror {
     return !!(this.primary || this.fallbacks.length);
   }
 
+  /** The source HQ is reading from right now; writes go to it when it accepts them. */
+  get writer() {
+    if (this.state.mode === "live") return this.primary;
+    if (this.state.mode === "fallback" && this.active?.writable) return this.active;
+    return null;
+  }
+
   get writable() {
-    return !this.enabled || this.state.mode === "live";
+    return !this.enabled || !!this.writer;
   }
 
   status() {
@@ -88,6 +95,7 @@ export class VaultMirror {
       try {
         await this.primary.health();
         const n = await this.pullListing(this.primary);
+        this.active = this.primary;
         return this.done("live", this.primary.label, n);
       } catch (e) { errors.push(`${this.primary.label}: ${e.message}`); }
     }
@@ -95,10 +103,12 @@ export class VaultMirror {
       try {
         await fb.health();
         const n = typeof fb.changes === "function" ? await this.pullLiveSync(fb) : await this.pullListing(fb);
+        this.active = fb;
         return this.done("fallback", fb.label, n, errors.join("; ") || null);
       } catch (e) { errors.push(`${fb.label}: ${e.message}`); }
     }
     const prev = this.state.mode;
+    this.active = null;
     Object.assign(this.state, { mode: "cache", lastError: errors.join("; ") });
     if (prev !== "cache") this.log(`vault mirror: no source reachable, serving last copy read-only (${this.state.lastError})`);
     return this.status();
@@ -188,31 +198,40 @@ export class VaultMirror {
 
   // ---- write guard used by Vault ----
 
-  /** Before a read-modify-write: refuse when read-only, and refresh the file from the laptop so we edit the latest. */
-  async prepare(rel) {
-    if (!this.enabled) return;
-    if (!this.writable) throw new ReadOnlyError(this.state.mode);
-    try {
-      const note = await this.primary.read(rel);
-      if (note) await this.put(rel, note.content, note.mtime);
-    } catch (e) {
-      this.state.mode = "cache";
-      this.state.lastError = e.message;
-      throw new ReadOnlyError("cache");
-    }
+  /** The writer just failed: stop writing until the next sync finds a working source. */
+  writeFailed(e) {
+    this.state.mode = "cache";
+    this.state.lastError = e.message;
+    this.active = null;
+    throw new ReadOnlyError("cache");
   }
 
-  /** Write to the laptop first; only then update the mirror. */
+  /** Before a read-modify-write: refuse when read-only, and refresh the file from the real vault so we edit the latest. */
+  async prepare(rel) {
+    if (!this.enabled) return;
+    const w = this.writer;
+    if (!w) throw new ReadOnlyError(this.state.mode);
+    try {
+      const note = await w.read(rel);
+      if (note) await this.put(rel, note.content, note.mtime);
+    } catch (e) { this.writeFailed(e); }
+  }
+
+  /** Write to the real vault first (Obsidian API, or the vault share while the laptop is away); then the mirror. */
   async commit(rel, content, writeLocal) {
     if (!this.enabled) return writeLocal();
-    if (!this.writable) throw new ReadOnlyError(this.state.mode);
-    try {
-      await this.primary.write(rel, content);
-    } catch (e) {
-      this.state.mode = "cache";
-      this.state.lastError = e.message;
-      throw new ReadOnlyError("cache");
-    }
+    const w = this.writer;
+    if (!w) throw new ReadOnlyError(this.state.mode);
+    try { await w.write(rel, content); } catch (e) { this.writeFailed(e); }
     return writeLocal();
+  }
+
+  /** Delete a note from the real vault first, then the mirror (Vault.remove). Not to be confused with remove(), which only drops a mirror copy. */
+  async removeNote(rel, removeLocal) {
+    if (!this.enabled) return removeLocal();
+    const w = this.writer;
+    if (!w) throw new ReadOnlyError(this.state.mode);
+    try { await w.remove(rel); } catch (e) { this.writeFailed(e); }
+    return removeLocal();
   }
 }

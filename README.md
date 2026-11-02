@@ -32,7 +32,7 @@ same projects, tasks and notes HQ shows.
 | Vault mirroring: Obsidian Local REST API (live), with read-only fallbacks to a vault share (SMB/NFS folder) or LiveSync CouchDB | Working against mocks. On BeanLab the keys are set; waiting on the tailnet grant and the share mount |
 | Deployment | Installed on the LiveSync LXC as a systemd service, HTTPS on `:8443` via `tailscale serve`. Needs the tailnet policy grant and keys (see [ROADMAP](ROADMAP.md)) |
 | Vault mapping | Layout profiles (`sample`, `numbered-para`): HQ follows the vault's own types, templates, daily notes, clippings, inbox, Open Issues, drop folder and agent rules |
-| Tests | 35 `node:test` cases (sample vault and a numbered-PARA vault), all passing |
+| Tests | 37 `node:test` cases (sample vault and a numbered-PARA vault), all passing |
 
 See [ROADMAP.md](ROADMAP.md) for what's next.
 
@@ -150,7 +150,8 @@ chooses a source:
 | Mode | When | Reads | Writes |
 |---|---|---|---|
 | Live vault | The laptop's Obsidian Local REST API answers | Live vault | Allowed. Sent to the laptop first, then mirrored |
-| Read-only copy | Laptop unreachable; the vault share (`HQ_FALLBACK_DIR`) or LiveSync answers, tried in that order | That copy of the vault | Paused (HTTP 423), workflows skipped |
+| Vault share | Laptop unreachable; the vault share (`HQ_FALLBACK_DIR`) answers | The share | **Allowed** when `HQ_FALLBACK_WRITABLE=1` (the share *is* the vault, e.g. the NAS folder Obsidian opens): written straight to it, atomically. Otherwise paused |
+| LiveSync copy | Laptop and share unreachable; CouchDB answers | Latest synced state | Paused (HTTP 423), workflows skipped |
 | Offline copy | Neither answers | Last mirrored copy | Paused |
 | Local folder | No sources configured | `HQ_VAULT` itself | Allowed |
 
@@ -182,8 +183,11 @@ sequenceDiagram
 Re-reading before every change means an edit you just made in Obsidian isn't overwritten. HQ never writes
 to CouchDB: LiveSync picks up HQ's edits from the laptop as usual.
 
-**Vault share fallback.** `HQ_FALLBACK_DIR` points at a plain copy of the vault, for example an SMB share
-mounted on the Proxmox host and bind-mounted read-only into the container. It works whatever LiveSync's
+**Vault share fallback.** `HQ_FALLBACK_DIR` points at the vault's folder on a share, for example the NAS folder
+the laptop's Obsidian opens, mounted on the Proxmox host and bind-mounted into the container. If that folder *is*
+the vault (not a copy), set `HQ_FALLBACK_WRITABLE=1` and mount it read-write: HQ then keeps writing while the
+laptop is away (Obsidian and its git sync pick the changes up when the laptop is back). While the laptop is on,
+HQ still writes through the Obsidian API so the open editor and LiveSync see changes immediately. It works whatever LiveSync's
 encryption settings are, because it reads the files Obsidian wrote. An empty directory (share not mounted)
 counts as unavailable, not as an empty vault.
 
@@ -336,7 +340,7 @@ All settings are environment variables (`.env` locally, `/etc/beanlab-hq.env` on
 | `HERMES_AGENT_BASE_URL`, `HERMES_AGENT_KEY`, `HERMES_AGENT_MODEL`, `HERMES_AGENT_TOOLS` | –, –, `hermes-agent`, `false` | Hermes Agent API server |
 | `HQ_VAULT` | `./vault` | Vault folder (or mirror location when sources are set) |
 | `OBSIDIAN_API_URL`, `OBSIDIAN_API_KEY` | – | Live vault through the Local REST API |
-| `HQ_FALLBACK_DIR`, `HQ_FALLBACK_LABEL` | –, `Vault share` | Read-only fallback from a plain folder copy of the vault (tried first) |
+| `HQ_FALLBACK_DIR`, `HQ_FALLBACK_LABEL`, `HQ_FALLBACK_WRITABLE` | –, `Vault share`, off | Fallback from the vault's folder on a share (tried first); writable when it is the vault itself |
 | `LIVESYNC_URL`, `LIVESYNC_DB`, `LIVESYNC_USER`, `LIVESYNC_PASSWORD` | – | Read-only fallback from LiveSync's CouchDB (unencrypted databases only) |
 | `HQ_VAULT_FOLDER` | empty (whole vault) | Mirror only this folder of the vault |
 | `HQ_LAYOUT`, `HQ_LAYOUT_FILE` | `sample`, – | Vault layout preset (`sample`, `numbered-para`) and an optional JSON override ([layouts](#vault-layouts-mapping-hq-onto-your-vault)) |

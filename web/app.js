@@ -901,13 +901,13 @@ function renderSource(src) {
   pill.hidden = false;
   pill.className = `source-pill ${src.mode}`;
   const when = src.lastSync ? ` · synced ${fmtTime(src.lastSync)}` : "";
-  pill.textContent = src.mode === "fallback" ? `${/livesync/i.test(src.source || "") ? "LiveSync copy" : (src.source || "Vault copy")} · read-only` : ({ live: "Live vault", cache: "Offline copy · read-only" }[src.mode] || src.mode);
+  pill.textContent = src.mode === "fallback" ? `${/livesync/i.test(src.source || "") ? "LiveSync copy" : (src.source || "Vault copy")} · ${src.writable ? "writable" : "read-only"}` : ({ live: "Live vault", cache: "Offline copy · read-only" }[src.mode] || src.mode);
   pill.title = `${src.source || "no source"}${when}${src.lastError ? `\n${src.lastError}` : ""}\nClick to sync now`;
 }
 async function syncSource() {
   const pill = $("#source-pill");
   pill.textContent = "Syncing…";
-  try { const s = await api("source/sync", { method: "POST" }); renderSource(s); toast(s.mode === "live" ? "Vault synced from the laptop" : s.mode === "fallback" ? `Laptop unreachable: showing ${s.source} (read-only)` : "No source reachable: showing the last copy"); render(state.view); }
+  try { const s = await api("source/sync", { method: "POST" }); renderSource(s); toast(s.mode === "live" ? "Vault synced from the laptop" : s.mode === "fallback" ? `Laptop unreachable: using ${s.source} (${s.writable ? "writable" : "read-only"})` : "No source reachable: showing the last copy"); render(state.view); }
   catch (e) { toast(e.message); refreshStatus(); }
 }
 

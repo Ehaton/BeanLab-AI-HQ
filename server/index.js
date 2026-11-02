@@ -29,7 +29,7 @@ const mirror = new VaultMirror({
     : null,
   // Read-only fallbacks, tried in order: a plain copy of the vault (e.g. an SMB share), then LiveSync.
   fallbacks: [
-    env.HQ_FALLBACK_DIR ? new FolderSource({ dir: env.HQ_FALLBACK_DIR, folder: env.HQ_VAULT_FOLDER || "", label: env.HQ_FALLBACK_LABEL || "Vault share" }) : null,
+    env.HQ_FALLBACK_DIR ? new FolderSource({ dir: env.HQ_FALLBACK_DIR, folder: env.HQ_VAULT_FOLDER || "", label: env.HQ_FALLBACK_LABEL || "Vault share", writable: /^(1|true|yes)$/i.test(env.HQ_FALLBACK_WRITABLE || "") }) : null,
     env.LIVESYNC_URL && env.LIVESYNC_DB && env.LIVESYNC_USER
       ? new LiveSyncSource({ url: env.LIVESYNC_URL, db: env.LIVESYNC_DB, user: env.LIVESYNC_USER, password: env.LIVESYNC_PASSWORD || "", folder: env.HQ_VAULT_FOLDER || "" })
       : null,

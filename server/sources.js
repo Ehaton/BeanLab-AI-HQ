@@ -101,6 +101,10 @@ export class ObsidianRestSource {
     });
     if (res.status === 404) throw new SourceError(`Obsidian API refused to write ${rel}`);
   }
+
+  async remove(rel) {
+    await this.req(`/vault/${enc(this.remote(rel))}`, { method: "DELETE" });
+  }
 }
 
 export class LiveSyncSource {
@@ -190,10 +194,15 @@ export class LiveSyncSource {
  * container. Works regardless of LiveSync encryption because it reads the files Obsidian wrote.
  */
 export class FolderSource {
-  constructor({ dir, folder = "", label = "Vault share" }) {
+  /**
+   * @param {{ dir: string, folder?: string, label?: string, writable?: boolean }} o
+   *   writable: the folder IS the vault (e.g. the NAS share the laptop opens), so HQ may write to it
+   *   when the Obsidian API is unreachable.
+   */
+  constructor({ dir, folder = "", label = "Vault share", writable = false }) {
     this.id = "folder";
     this.label = label;
-    this.writable = false;
+    this.writable = !!writable;
     this.dir = String(dir).replace(/\/+$/, "");
     this.folder = folder.replace(/^\/+|\/+$/g, "");
   }
@@ -230,5 +239,26 @@ export class FolderSource {
     const abs = `${this.root}/${rel}`;
     if (rel.split("/").some((s) => s === ".." || s.startsWith("."))) return null;
     try { return { content: await readFile(abs, "utf8"), mtime: (await stat(abs)).mtimeMs }; } catch { return null; }
+  }
+
+  abs(rel) {
+    if (!this.writable) throw new SourceError(`${this.label} is read-only`);
+    if (typeof rel !== "string" || !rel || rel.split("/").some((s) => !s || s === ".." || s.startsWith("."))) throw new SourceError(`refusing to write ${rel}`);
+    return `${this.root}/${rel}`;
+  }
+
+  /** Write via a temp file + rename so Obsidian or git never see a half-written note. */
+  async write(rel, content) {
+    const { mkdir, writeFile, rename } = await import("node:fs/promises");
+    const abs = this.abs(rel);
+    await mkdir(abs.slice(0, abs.lastIndexOf("/")), { recursive: true });
+    const tmp = `${abs.slice(0, abs.lastIndexOf("/"))}/.hq-${process.pid}-${Date.now()}.tmp`;
+    await writeFile(tmp, content, "utf8");
+    await rename(tmp, abs);
+  }
+
+  async remove(rel) {
+    const { unlink } = await import("node:fs/promises");
+    await unlink(this.abs(rel)).catch((e) => { if (e.code !== "ENOENT") throw e; });
   }
 }

@@ -60,6 +60,14 @@ export class Vault {
     try { await fs.access(this.resolve(rel)); return true; } catch { return false; }
   }
 
+  /** Delete a note (through the guard, so the real vault changes first). */
+  async remove(rel) {
+    const abs = this.resolve(rel);
+    const removeLocal = () => fs.unlink(abs).catch((e) => { if (e.code !== "ENOENT") throw e; });
+    if (this.guard) await this.guard.removeNote(this.rel(abs), removeLocal);
+    else await removeLocal();
+  }
+
   async read(rel) {
     const abs = this.resolve(rel);
     const raw = await fs.readFile(abs, "utf8");
