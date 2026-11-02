@@ -55,6 +55,8 @@ export class Scheduler {
         schedule: n.data.schedule || "",
         days: n.data.days || "daily",
         enabled: n.data.enabled !== false,
+        provider: n.data.provider || "",
+        model: n.data.model || "",
         instruction: n.body.trim(),
       };
       const next = nextRun(wf);
@@ -65,7 +67,7 @@ export class Scheduler {
   async runs(limit = 30) {
     const notes = await this.vault.listNotes(FOLDERS.runs);
     return notes
-      .map((n) => ({ path: n.path, workflow: n.data.workflow, status: n.data.status, started: n.data.started, seconds: n.data.seconds, trigger: n.data.trigger }))
+      .map((n) => ({ path: n.path, workflow: n.data.workflow, status: n.data.status, started: n.data.started, seconds: n.data.seconds, trigger: n.data.trigger, provider: n.data.provider || "" }))
       .sort((a, b) => String(b.started).localeCompare(String(a.started)))
       .slice(0, limit);
   }
@@ -89,6 +91,7 @@ export class Scheduler {
     const wf = (await this.workflows()).find((w) => w.path === path);
     if (!wf) throw new Error(`no workflow at ${path}`);
     if (this.running.has(path)) throw new Error(`${wf.name} is already running`);
+    const provider = this.agent.provider(wf.provider || undefined);
     const started = new Date();
     this.running.set(path, started.toISOString());
     const steps = [];
@@ -97,6 +100,8 @@ export class Scheduler {
     try {
       const res = await this.agent.run({
         conversationId: `workflow:${path}:${started.getTime()}`,
+        providerId: wf.provider || undefined,
+        model: wf.model || undefined,
         message: `Run the workflow "${wf.name}".\n\n${wf.instruction}`,
         context: `automation run, trigger ${trigger}; nobody is watching live, so finish the job and report what you did`,
         emit: (ev) => {
@@ -119,7 +124,7 @@ export class Scheduler {
     const receipt = `${FOLDERS.runs}/${isoDate(started)}-${hhmm}-${slug}.md`;
     await this.vault.writeNote(
       receipt,
-      { type: "run", workflow: wf.name, status, trigger, started: started.toISOString(), seconds },
+      { type: "run", workflow: wf.name, status, trigger, provider: provider?.id || "none", model: wf.model || provider?.model || "", started: started.toISOString(), seconds },
       `# ${wf.name} · ${isoDate(started)}\n\nWorkflow: [[${wf.path.split("/").pop().replace(/\.md$/, "")}]]\n\n## Output\n\n${output || "_(no output)_"}\n\n## Steps\n\n${steps.join("\n") || "_(no tool calls)_"}\n`,
     );
     this.log(`workflow ${wf.name}: ${status} in ${seconds}s -> ${receipt}`);

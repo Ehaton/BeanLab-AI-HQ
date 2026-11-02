@@ -187,7 +187,8 @@ async function refreshStatus() {
     $("#chip-inbox-n").textContent = `${state.status.inbox} item${state.status.inbox === 1 ? "" : "s"}`;
     $("#chip-inbox").classList.toggle("alert", state.status.inbox > 0);
     $("#chip-auto-n").textContent = `${state.status.workflows} scheduled`;
-    $("#agent-model").textContent = state.status.agent ? state.status.model : "offline";
+    $("#agent-model").textContent = state.status.agent ? "" : "offline";
+    renderProviderPicker();
     renderDock();
   } catch (e) { console.warn(e); }
 }
@@ -586,7 +587,7 @@ const VIEW_RENDER = {
     if (anyRunning) { const t = setTimeout(reload, 4000); state.cleanup = () => clearTimeout(t); }
     return h("div", { class: "grid g-2" },
       h("section", { class: "panel" },
-        h("div", { class: "panel-head" }, h("div", {}, h("span", { class: "eyebrow" }, "HQ automations"), h("h2", { style: { fontSize: "22px" } }, `${data.workflows.filter((w) => w.enabled && w.schedule).length} scheduled`)), h("span", { class: "muted" }, agentOn ? "Runs while HQ is on" : "Agent offline: set ANTHROPIC_API_KEY")),
+        h("div", { class: "panel-head" }, h("div", {}, h("span", { class: "eyebrow" }, "HQ automations"), h("h2", { style: { fontSize: "22px" } }, `${data.workflows.filter((w) => w.enabled && w.schedule).length} scheduled`)), h("span", { class: "muted" }, agentOn ? "Runs while HQ is on" : "Agent offline: no provider configured")),
         h("h3", { style: { margin: "6px 0 4px" } }, "What should HQ automate?"),
         h("p", { class: "muted", style: { marginTop: 0 } }, "Each workflow is a note in Workflows/: the body is the instruction, frontmatter holds the schedule. Every run leaves a receipt in Runs/."),
         h("div", { class: "row", style: { alignItems: "flex-end" } }, desc, h("button", { class: "primary", onclick: create, "aria-label": "Create workflow" }, icon("arrow"))),
@@ -596,14 +597,14 @@ const VIEW_RENDER = {
             .map(([b, t]) => h("button", { onclick: () => { desc.value = t; desc.focus(); } }, h("b", {}, b), h("small", {}, t.slice(0, 60) + "…")))),
         h("div", { class: "stack", style: { marginTop: "20px" } }, data.workflows.length ? data.workflows.map((wf) => h("div", { class: `wf${wf.running ? " running" : ""}${wf.enabled ? "" : " off"}` },
           h("div", { class: "ring" }, wf.running ? "" : icon("play")),
-          h("div", {}, h("a", { class: "wl", style: { fontWeight: 600 }, onclick: () => openNote(wf.path) }, wf.name), h("div", { class: "muted" }, wf.description || wf.instruction.slice(0, 90))),
+          h("div", {}, h("div", { class: "row" }, h("a", { class: "wl", style: { fontWeight: 600 }, onclick: () => openNote(wf.path) }, wf.name), h("span", { class: "tag" }, wf.provider || "default")), h("div", { class: "muted" }, wf.description || wf.instruction.slice(0, 90))),
           h("div", { class: "when" }, wf.schedule || "manual", h("small", {}, wf.schedule ? `${wf.days}${wf.next ? ` · next ${fmtDate(wf.next)} ${fmtTime(wf.next)}` : ""}` : "no schedule")),
           h("div", { class: "row acts" },
             h("button", { class: "icon-btn sm", title: "Run now", "aria-label": `Run ${wf.name} now`, disabled: wf.running || !agentOn ? true : null, onclick: () => run(wf) }, icon("play")),
             h("button", { class: "ghost sm", onclick: async () => { await api("workflows/toggle", { method: "POST", body: { path: wf.path, enabled: !wf.enabled } }); reload(); } }, wf.enabled ? "Pause" : "Enable")))) : h("div", { class: "empty" }, "No workflows yet."))),
       h("section", { class: "panel" },
         h("div", { class: "panel-head" }, h("div", {}, h("span", { class: "eyebrow" }, "Activity"), h("div", { class: "row", style: { marginTop: "6px" } }, h("span", { class: "tag" }, `All ${counts.all}`), h("span", { class: "tag green" }, `Done ${counts.done}`), h("span", { class: "tag red" }, `Failed ${counts.failed}`))), h("button", { class: "icon-btn sm", "aria-label": "Refresh", onclick: reload }, icon("refresh"))),
-        data.runs.length ? data.runs.map((r) => h("div", { class: "run", onclick: () => openNote(r.path) }, h("span", { class: `dot ${r.status}` }), h("div", { class: "grow" }, h("b", {}, r.workflow), h("div", { class: "muted" }, `${fmtDate(r.started)} ${fmtTime(r.started)} · ${r.seconds}s · ${r.trigger}`)), icon("right"))) : h("div", { class: "empty" }, "No runs yet.")));
+        data.runs.length ? data.runs.map((r) => h("div", { class: "run", onclick: () => openNote(r.path) }, h("span", { class: `dot ${r.status}` }), h("div", { class: "grow" }, h("b", {}, r.workflow), h("div", { class: "muted" }, `${fmtDate(r.started)} ${fmtTime(r.started)} · ${r.seconds}s · ${r.trigger}${r.provider ? ` · ${r.provider}` : ""}`)), icon("right"))) : h("div", { class: "empty" }, "No runs yet.")));
   },
 
   async graph() {
@@ -838,6 +839,41 @@ document.addEventListener("click", async (e) => {
 });
 
 // ---------------- agent drawer ----------------
+const modelCache = new Map();
+function currentProvider() {
+  const list = state.status?.providers || [];
+  const saved = store.get("hq.provider");
+  return list.find((p) => p.id === saved) || list.find((p) => p.default) || list[0] || null;
+}
+function currentModel() {
+  const p = currentProvider();
+  return (p && store.get(`hq.model.${p.id}`)) || p?.model || "";
+}
+async function renderProviderPicker() {
+  const list = state.status?.providers || [];
+  $("#agent-pick").hidden = !list.length;
+  if (!list.length) return;
+  const cur = currentProvider();
+  const sel = $("#agent-provider");
+  sel.replaceChildren(...list.map((p) => h("option", { value: p.id, selected: p.id === cur.id ? true : null }, `${p.label}${p.tools ? "" : " · snapshot"}`)));
+  const msel = $("#agent-model-select");
+  const fill = (models) => {
+    const want = currentModel();
+    const all = [...new Set([want, ...models].filter(Boolean))];
+    msel.replaceChildren(...(all.length ? all.map((m) => h("option", { value: m, selected: m === want ? true : null }, m)) : [h("option", { value: "" }, "server default")]));
+  };
+  fill(modelCache.get(cur.id) || []);
+  if (!modelCache.has(cur.id)) {
+    const models = await api(`providers/models?id=${encodeURIComponent(cur.id)}`).catch(() => []);
+    modelCache.set(cur.id, models);
+    if (currentProvider()?.id === cur.id) fill(models);
+  }
+}
+async function switchConversation() {
+  await api("agent/reset", { method: "POST", body: { conversationId } }).catch(() => {});
+  conversationId = newConversation();
+  agentEmpty();
+}
 let conversationId = store.get("hq.conv") || newConversation();
 function newConversation() { const id = `c${Date.now().toString(36)}`; store.set("hq.conv", id); return id; }
 
@@ -847,7 +883,9 @@ function agentEmpty() {
   chat.replaceChildren(h("div", { class: "agent-empty" },
     h("span", { class: "spark" }, icon("spark")),
     h("h2", {}, offline ? "The agent is offline" : `What can I take off your plate, ${state.status?.owner || "boss"}?`),
-    h("p", {}, offline ? "Set ANTHROPIC_API_KEY on the server and restart it. Everything else in HQ works without it." : "I can read and edit the vault: tasks, projects, people, decisions, signals and metrics."),
+    h("p", {}, offline ? "Configure a provider on the server (ANTHROPIC_API_KEY, NOUS_API_KEY, LLAMACPP_BASE_URL or HERMES_AGENT_BASE_URL) and restart it. Everything else in HQ works without one."
+      : currentProvider()?.tools === false ? `${currentProvider().label} runs its own tools. HQ sends it a snapshot of today's plan, open tasks, decisions and follow-ups, but it can't edit the vault from here.`
+      : "I can read and edit the vault: tasks, projects, people, decisions, signals and metrics."),
     offline ? null : h("div", { class: "suggest" },
       [["Plan my day", "Plan my day: pick at most three things from my open tasks, decisions and follow-ups, and add them under ## Plan in today's daily note."],
        ["What's overdue?", "List everything overdue across tasks, follow-ups and decisions, most urgent first."],
@@ -879,7 +917,7 @@ async function sendAgent(text) {
   let buf = "";
   let touched = [];
   try {
-    const res = await fetch("/api/agent", { method: "POST", headers: { "content-type": "application/json", "x-hq-token": store.get(TOKEN_KEY, "") || "" }, body: JSON.stringify({ conversationId, message: text, view: state.view }) });
+    const res = await fetch("/api/agent", { method: "POST", headers: { "content-type": "application/json", "x-hq-token": store.get(TOKEN_KEY, "") || "" }, body: JSON.stringify({ conversationId, message: text, view: state.view, provider: currentProvider()?.id, model: currentModel() || undefined }) });
     if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || res.statusText); }
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -893,7 +931,8 @@ async function sendAgent(text) {
       for (const line of lines) {
         if (!line.trim()) continue;
         const ev = JSON.parse(line);
-        if (ev.type === "text") { buf += ev.text; md.innerHTML = markdown(buf); }
+        if (ev.type === "start") { bot.dataset.provider = ev.provider; }
+        else if (ev.type === "text") { buf += ev.text; md.innerHTML = markdown(buf); }
         else if (ev.type === "tool") { if (buf && !buf.endsWith("\n\n")) buf += "\n\n"; tools.append(h("div", { class: "toolcall", "data-name": ev.name }, icon("bolt"), ev.name.replace(/_/g, " "), h("span", { class: "muted" }, toolHint(ev.input)))); }
         else if (ev.type === "tool_result") { const el = [...tools.querySelectorAll(`.toolcall[data-name="${ev.name}"]`)].reverse().find((x) => !x.dataset.done); if (el) { el.dataset.done = "1"; if (ev.ok) el.append(h("span", { class: "ok" }, "✓")); else { el.classList.add("err"); el.append(h("span", {}, ` ${ev.summary}`)); } } }
         else if (ev.type === "error") bot.append(h("div", { class: "msg err" }, ev.message));
@@ -984,7 +1023,9 @@ $("#chip-inbox").onclick = () => setView("inbox");
 $("#chip-auto").onclick = () => setView("workflows");
 $("#agent-close").onclick = () => ($("#agent").hidden = true);
 $("#note-close").onclick = () => ($("#note").hidden = true);
-$("#agent-reset").onclick = async () => { await api("agent/reset", { method: "POST", body: { conversationId } }).catch(() => {}); conversationId = newConversation(); agentEmpty(); };
+$("#agent-reset").onclick = switchConversation;
+$("#agent-provider").onchange = (e) => { store.set("hq.provider", e.target.value); renderProviderPicker(); switchConversation(); toast("New chat with " + (currentProvider()?.label || e.target.value)); };
+$("#agent-model-select").onchange = (e) => { const p = currentProvider(); if (p) store.set(`hq.model.${p.id}`, e.target.value); };
 $("#composer").addEventListener("submit", (e) => { e.preventDefault(); sendAgent($("#prompt").value); });
 $("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendAgent($("#prompt").value); } });
 

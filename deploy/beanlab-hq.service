@@ -1,0 +1,26 @@
+[Unit]
+Description=BeanLab HQ (dashboard + agent over the Obsidian vault)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=hq
+Group=hq
+WorkingDirectory=/opt/beanlab-hq
+EnvironmentFile=/etc/beanlab-hq.env
+Environment=HOST=127.0.0.1 PORT=8787 NODE_ENV=production
+ExecStart=/usr/bin/node server/index.js
+Restart=on-failure
+RestartSec=5
+# Hardening: the app only needs its code (read-only) and the vault (read-write).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/vault
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

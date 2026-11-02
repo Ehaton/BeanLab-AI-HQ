@@ -1,10 +1,8 @@
-// The HQ agent: Claude with a small set of tools over the Obsidian vault.
+// The HQ agent: a model (Claude, Nous, llama.cpp or Hermes Agent) with a small set of tools over the vault.
 // Manual tool-use loop so every tool call can be streamed to the UI and logged as a receipt.
-import Anthropic from "@anthropic-ai/sdk";
 import { FOLDERS, isoDate } from "./vault.js";
+import { loadProviders } from "./providers.js";
 
-export const MODEL = process.env.HQ_MODEL || "claude-opus-5-5";
-const EFFORT = process.env.HQ_EFFORT || "medium";
 const MAX_TURNS = Number(process.env.HQ_MAX_TOOL_TURNS || 12);
 
 const SYSTEM = `You are the agent inside BeanLab HQ, a local-first headquarters for one person's homelab, projects, people, content and metrics.
@@ -25,6 +23,11 @@ Conventions:
 - Link notes with [[Note Name]] wikilinks so they show up in the graph.
 - Prefer small edits (append, update fields) over rewriting whole notes. Never delete content you were not asked to remove.
 - Be brief and concrete. When you change the vault, say which notes you touched.`;
+
+const SNAPSHOT_SYSTEM = `You are answering from inside BeanLab HQ, a local-first headquarters backed by an Obsidian vault.
+In this mode you cannot read or edit the vault directly. Each message includes a snapshot of the relevant
+vault state (today's plan, open tasks, open decisions, follow-ups due). Answer from it, and when the owner
+should change something, say exactly which note and what to write. Tasks use "- [ ] text 📅 YYYY-MM-DD".`;
 
 // strict tools: schema-valid inputs; additionalProperties false + required.
 export const TOOLS = [
@@ -104,7 +107,7 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
-].map((t) => ({ ...t, strict: true, eager_input_streaming: true }));
+];
 
 // Eager input streaming means the server no longer validates inputs: check them ourselves.
 export function validateInput(tool, input) {
@@ -165,94 +168,123 @@ async function runTool(vault, name, input) {
 }
 
 export class Agent {
-  constructor(vault, { client } = {}) {
+  /**
+   * @param {import("./vault.js").Vault} vault
+   * @param {{ providers?: ReturnType<typeof loadProviders>, client?: object }} [opts]
+   *   `client` is a shortcut for tests: an Anthropic-shaped client used as the only provider.
+   */
+  constructor(vault, { providers, client } = {}) {
     this.vault = vault;
-    this.client = client || (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN ? new Anthropic() : null);
-    this.conversations = new Map(); // id -> MessageParam[] (append-only, thinking blocks kept intact)
+    this.providers = providers || (client ? loadProviders({}, { anthropicClient: client }) : loadProviders());
+    this.conversations = new Map(); // id -> { provider, state } ; provider-native history, append-only
   }
 
   get enabled() {
-    return !!this.client;
+    return this.providers.list.length > 0;
+  }
+
+  describe() {
+    return this.providers.list.map((p) => ({ id: p.id, label: p.label, kind: p.kind, model: p.model, tools: p.tools, default: p.id === this.providers.defaultId }));
+  }
+
+  provider(id) {
+    return this.providers.byId.get(id || this.providers.defaultId) || null;
   }
 
   reset(id) {
     this.conversations.delete(id);
   }
 
+  async snapshot() {
+    const today = isoDate(new Date());
+    const [tasks, decisions, people] = await Promise.all([
+      this.vault.listTasks(),
+      this.vault.listNotes(FOLDERS.decisions),
+      this.vault.listNotes(FOLDERS.people),
+    ]);
+    const plan = tasks.filter((t) => t.file === `${FOLDERS.daily}/${today}.md`);
+    const open = tasks.filter((t) => !t.file.startsWith(FOLDERS.daily + "/"))
+      .sort((a, b) => String(a.due || "9999").localeCompare(String(b.due || "9999"))).slice(0, 30);
+    const fmt = (t) => `- ${t.text}${t.due ? ` (due ${t.due})` : ""}${t.priority === "high" ? " [high]" : ""} — ${t.note}`;
+    const dec = decisions.filter((n) => (n.data.status || "open") === "open").map((n) => `- ${n.name}${n.data.due ? ` (due ${n.data.due})` : ""}`);
+    const due = people.filter((n) => n.data.follow_up && n.data.follow_up <= today).map((n) => `- ${n.name}: ${n.data.next_action || "follow up"} (${n.data.follow_up})`);
+    return [
+      "## Vault snapshot",
+      `Today's plan:\n${plan.map(fmt).join("\n") || "- (empty)"}`,
+      `Open tasks:\n${open.map(fmt).join("\n") || "- (none)"}`,
+      `Open decisions:\n${dec.join("\n") || "- (none)"}`,
+      `Follow-ups due:\n${due.join("\n") || "- (none)"}`,
+    ].join("\n\n");
+  }
+
   /**
    * Run one user turn. `emit` receives UI events:
-   *   {type:"text", text} | {type:"tool", name, input} | {type:"tool_result", name, ok, summary}
-   *   | {type:"done", stop_reason} | {type:"error", message}
+   *   {type:"start", provider, model} | {type:"text", text} | {type:"tool", name, input}
+   *   | {type:"tool_result", name, ok, summary} | {type:"done", stop_reason, touched} | {type:"error", message}
    */
-  async run({ conversationId = "default", message, emit = () => {}, context = "" }) {
-    if (!this.client) throw new Error("ANTHROPIC_API_KEY is not set, so the agent is offline.");
-    const messages = this.conversations.get(conversationId) || [];
-    this.conversations.set(conversationId, messages);
+  async run({ conversationId = "default", providerId, model, message, emit = () => {}, context = "" }) {
+    const provider = this.provider(providerId);
+    if (!provider) throw new Error(providerId ? `Unknown or unconfigured provider "${providerId}".` : "No model provider is configured. Set ANTHROPIC_API_KEY, NOUS_API_KEY, LLAMACPP_BASE_URL or HERMES_AGENT_BASE_URL.");
+    let conv = this.conversations.get(conversationId);
+    if (!conv || conv.provider !== provider.id) {
+      conv = { provider: provider.id, state: provider.newConversation() };
+      this.conversations.set(conversationId, conv);
+    }
+    const useTools = provider.tools;
     const today = isoDate(new Date());
     // Volatile details go in the user turn, not the system prompt, so the prefix stays cacheable.
-    messages.push({ role: "user", content: `[today: ${today}${context ? ` · ${context}` : ""}]\n\n${message}` });
+    let userText = `[today: ${today}${context ? ` · ${context}` : ""}]\n\n${message}`;
+    if (!useTools) userText += `\n\n${await this.snapshot()}`;
+    provider.pushUser(conv.state, userText);
+    emit({ type: "start", provider: provider.id, model: model || provider.model });
 
     const touched = new Set();
     let finalText = "";
     for (let turn = 0; turn < MAX_TURNS; turn++) {
-      const stream = this.client.beta.messages.stream({
-        model: MODEL,
-        max_tokens: 64000,
-        system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
-        thinking: { type: "adaptive" },
-        output_config: { effort: EFFORT },
-        tools: TOOLS,
-        messages,
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
+      const step = await provider.step(conv.state, {
+        system: useTools ? SYSTEM : SNAPSHOT_SYSTEM,
+        tools: useTools ? TOOLS : [],
+        model,
+        onText: (delta) => emit({ type: "text", text: delta }),
       });
-      stream.on("text", (delta) => emit({ type: "text", text: delta }));
-      const response = await stream.finalMessage();
-      messages.push({ role: "assistant", content: response.content });
+      if (step.text) finalText += (finalText ? "\n\n" : "") + step.text;
 
-      const text = response.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-      if (text) finalText += (finalText ? "\n\n" : "") + text;
-
-      if (response.stop_reason === "refusal") {
+      if (step.stop === "refusal") {
         emit({ type: "error", message: "The model declined this request." });
         break;
       }
-      if (response.stop_reason === "max_tokens") {
+      if (step.stop === "max_tokens") {
         emit({ type: "error", message: "The response hit the output limit before finishing." });
         break;
       }
-      if (response.stop_reason === "pause_turn") continue;
-      if (response.stop_reason !== "tool_use") {
-        emit({ type: "done", stop_reason: response.stop_reason, touched: [...touched] });
+      if (step.stop === "pause") continue;
+      if (step.stop !== "tool_use") {
+        emit({ type: "done", stop_reason: "end_turn", touched: [...touched] });
         return { text: finalText, touched: [...touched] };
       }
 
-      const results = await Promise.all(
-        response.content
-          .filter((b) => b.type === "tool_use")
-          .map(async (block) => {
-            const tool = TOOLS.find((t) => t.name === block.name);
-            emit({ type: "tool", name: block.name, input: block.input });
-            const invalid = tool ? validateInput(tool, block.input) : `unknown tool ${block.name}`;
-            if (invalid) {
-              emit({ type: "tool_result", name: block.name, ok: false, summary: invalid });
-              return { type: "tool_result", tool_use_id: block.id, content: `INVALID_INPUT: ${invalid}`, is_error: true };
-            }
-            try {
-              const out = await runTool(this.vault, block.name, block.input);
-              if (["write_note", "append_to_note", "update_fields", "add_task", "complete_task"].includes(block.name)) {
-                touched.add(block.input.path || block.input.file || block.input.id || "Daily");
-              }
-              const json = JSON.stringify(out, null, 1);
-              emit({ type: "tool_result", name: block.name, ok: true, summary: summarize(out) });
-              return { type: "tool_result", tool_use_id: block.id, content: json.length > 60000 ? json.slice(0, 60000) + "\n…(truncated)" : json };
-            } catch (err) {
-              emit({ type: "tool_result", name: block.name, ok: false, summary: err.message });
-              return { type: "tool_result", tool_use_id: block.id, content: `Error: ${err.message}`, is_error: true };
-            }
-          }),
-      );
-      messages.push({ role: "user", content: results });
+      const results = await Promise.all(step.toolCalls.map(async (call) => {
+        const tool = TOOLS.find((t) => t.name === call.name);
+        emit({ type: "tool", name: call.name, input: call.input || {} });
+        const invalid = call.parseError ? `arguments were not valid JSON (${call.parseError})` : tool ? validateInput(tool, call.input) : `unknown tool ${call.name}`;
+        if (invalid) {
+          emit({ type: "tool_result", name: call.name, ok: false, summary: invalid });
+          return { id: call.id, content: `INVALID_INPUT: ${invalid}`, isError: true };
+        }
+        try {
+          const out = await runTool(this.vault, call.name, call.input);
+          if (["write_note", "append_to_note", "update_fields", "add_task", "complete_task"].includes(call.name)) {
+            touched.add(call.input.path || call.input.file || call.input.id || "Daily");
+          }
+          const json = JSON.stringify(out, null, 1);
+          emit({ type: "tool_result", name: call.name, ok: true, summary: summarize(out) });
+          return { id: call.id, content: json.length > 60000 ? json.slice(0, 60000) + "\n…(truncated)" : json };
+        } catch (err) {
+          emit({ type: "tool_result", name: call.name, ok: false, summary: err.message });
+          return { id: call.id, content: `Error: ${err.message}`, isError: true };
+        }
+      }));
+      provider.pushToolResults(conv.state, results);
     }
     emit({ type: "done", stop_reason: "turn_limit", touched: [...touched] });
     return { text: finalText, touched: [...touched] };

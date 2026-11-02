@@ -5,13 +5,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Vault, FOLDERS, isoDate, dailyTemplate, parseTaskLine } from "./vault.js";
-import { Agent, MODEL } from "./agent.js";
+import { Agent } from "./agent.js";
 import { Scheduler } from "./scheduler.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(here, "../web");
 const PORT = Number(process.env.PORT || 8787);
-const HOST = process.env.HOST || "0.0.0.0";
+const HOST = process.env.HOST || "127.0.0.1"; // front it with `tailscale serve` for HTTPS on the tailnet
 const TOKEN = process.env.HQ_TOKEN || "";
 const OWNER = process.env.HQ_OWNER || "Chad";
 
@@ -185,7 +185,8 @@ const routes = {
   "GET /api/status": async () => ({
     owner: OWNER,
     agent: agent.enabled,
-    model: MODEL,
+    providers: agent.describe(),
+    model: agent.provider()?.model || null,
     auth: !!TOKEN,
     now: new Date().toISOString(),
     inbox: (await decisions()).length + (await people()).filter((p) => p.bucket === "due").length,
@@ -247,12 +248,12 @@ const routes = {
   "GET /api/workflows": async () => ({ workflows: await scheduler.workflows(), runs: await scheduler.runs() }),
   "POST /api/workflows": async (_q, b) => {
     const name = String(b.name || "").replace(/[\\/:*?"<>|#^[\]]/g, "").trim() || `Automation ${Date.now()}`;
-    await vault.writeNote(`${FOLDERS.workflows}/${name}.md`, { type: "workflow", description: b.description || "", schedule: b.schedule || "", days: b.days || "weekdays", enabled: true }, `${b.instruction || b.description || ""}\n`);
+    await vault.writeNote(`${FOLDERS.workflows}/${name}.md`, { type: "workflow", description: b.description || "", schedule: b.schedule || "", days: b.days || "weekdays", enabled: true, ...(b.provider ? { provider: b.provider } : {}), ...(b.model ? { model: b.model } : {}) }, `${b.instruction || b.description || ""}\n`);
     return { workflows: await scheduler.workflows(), runs: await scheduler.runs() };
   },
   "POST /api/workflows/toggle": async (_q, b) => { await vault.updateData(b.path, { enabled: !!b.enabled }); return { workflows: await scheduler.workflows(), runs: await scheduler.runs() }; },
   "POST /api/workflows/run": (_q, b) => {
-    if (!agent.enabled) throw Object.assign(new Error("Set ANTHROPIC_API_KEY to run workflows."), { status: 503 });
+    if (!agent.enabled) throw Object.assign(new Error("Configure a model provider to run workflows."), { status: 503 });
     scheduler.run(b.path, "manual").catch((e) => console.error(e));
     return { started: true };
   },
@@ -261,17 +262,24 @@ const routes = {
   "GET /api/files": () => vault.listFiles(""),
   "GET /api/search": (q) => vault.search(q.get("q")),
   "GET /api/graph": () => vault.graph(),
+  "GET /api/providers": () => agent.describe(),
+  "GET /api/providers/models": async (q) => {
+    const p = agent.provider(q.get("id"));
+    if (!p) throw Object.assign(new Error("unknown provider"), { status: 404 });
+    return p.models();
+  },
   "POST /api/agent/reset": (_q, b) => { agent.reset(b.conversationId || "default"); return { ok: true }; },
 };
 
 async function handleAgent(req, res) {
   const body = await readBody(req);
-  if (!agent.enabled) return send(res, 503, { error: "The agent is offline: set ANTHROPIC_API_KEY on the server." });
+  if (!agent.enabled) return send(res, 503, { error: "The agent is offline: configure a provider (ANTHROPIC_API_KEY, NOUS_API_KEY, LLAMACPP_BASE_URL or HERMES_AGENT_BASE_URL)." });
+  if (body.provider && !agent.provider(body.provider)) return send(res, 400, { error: `provider "${body.provider}" is not configured` });
   if (!body.message) return send(res, 400, { error: "message is required" });
   res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" });
   const emit = (ev) => res.write(JSON.stringify(ev) + "\n");
   try {
-    await agent.run({ conversationId: body.conversationId || "default", message: String(body.message), context: body.view ? `user is looking at the ${body.view} view` : "", emit });
+    await agent.run({ conversationId: body.conversationId || "default", providerId: body.provider || undefined, model: typeof body.model === "string" && body.model ? body.model : undefined, message: String(body.message), context: body.view ? `user is looking at the ${body.view} view` : "", emit });
   } catch (err) {
     emit({ type: "error", message: err.message });
   }
@@ -297,6 +305,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`BeanLab HQ on http://${HOST}:${PORT}  vault=${vault.root}  agent=${agent.enabled ? MODEL : "offline (no ANTHROPIC_API_KEY)"}  auth=${TOKEN ? "token" : "none"}`);
+  console.log(`BeanLab HQ on http://${HOST}:${PORT}  vault=${vault.root}  providers=${agent.enabled ? agent.describe().map((p) => `${p.id}${p.default ? "*" : ""}:${p.model || "auto"}`).join(",") : "none (agent offline)"}  auth=${TOKEN ? "token" : "none"}`);
   scheduler.start();
 });

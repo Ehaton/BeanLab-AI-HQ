@@ -125,3 +125,114 @@ test("agent stops on refusal without running tools", async () => {
   await agent.run({ message: "x", emit: (e) => events.push(e) });
   assert.ok(events.some((e) => e.type === "error" && /declined/.test(e.message)));
 });
+
+// ---- OpenAI-compatible providers (Nous, llama.cpp, Hermes Agent) ----
+import { OpenAICompatProvider, loadProviders, normalizeBaseURL } from "../server/providers.js";
+
+function sseResponse(chunks) {
+  const body = chunks.map((c) => `data: ${typeof c === "string" ? c : JSON.stringify(c)}\n\n`).join("");
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+function fakeFetch(turns) {
+  const calls = [];
+  const fn = async (url, init = {}) => {
+    calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
+    if (url.endsWith("/models")) return Response.json({ data: [{ id: "qwen3.8:27b" }, { id: "other" }] });
+    return sseResponse(turns.shift());
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test("base URLs are normalised to /v1", () => {
+  assert.equal(normalizeBaseURL("https://llama.tail5475a4.ts.net"), "https://llama.tail5475a4.ts.net/v1");
+  assert.equal(normalizeBaseURL("http://h:8642/v1/"), "http://h:8642/v1");
+  assert.equal(normalizeBaseURL("http://h/v1/chat/completions"), "http://h/v1");
+});
+
+test("providers load from env, unconfigured ones are skipped", () => {
+  const r = loadProviders({ LLAMACPP_BASE_URL: "http://llama", HERMES_AGENT_BASE_URL: "http://hermes:8642", HQ_PROVIDER: "hermes" });
+  assert.deepEqual(r.list.map((p) => p.id), ["llamacpp", "hermes"]);
+  assert.equal(r.defaultId, "hermes");
+  assert.equal(r.byId.get("hermes").tools, false);
+  assert.equal(r.byId.get("llamacpp").tools, true);
+  assert.equal(loadProviders({}).defaultId, null);
+});
+
+test("llama.cpp provider: streamed tool call, tool result, final answer", async () => {
+  const v = await tmpVault();
+  const fetch = fakeFetch([
+    [
+      { choices: [{ delta: { role: "assistant", content: "Let me add that. " } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "add_task", arguments: '{"text":"Swap UPS bat' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'tery","due":"2026-11-10"}' } }] } }] },
+      { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      "[DONE]",
+    ],
+    [
+      { choices: [{ delta: { content: "Done: added to today's note." } }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }] },
+      "[DONE]",
+    ],
+  ]);
+  const providers = loadProviders({ LLAMACPP_BASE_URL: "https://llama.example", LLAMACPP_API_KEY: "k", LLAMACPP_MODEL: "qwen3.8:27b" }, { fetch });
+  const agent = new Agent(v, { providers });
+  const events = [];
+  const res = await agent.run({ message: "remind me to swap the UPS battery", emit: (e) => events.push(e) });
+  assert.equal(res.text, "Let me add that. \n\nDone: added to today's note.");
+  assert.equal((await v.listTasks()).find((t) => t.text === "Swap UPS battery").due, "2026-11-10");
+  const [first, second] = fetch.calls;
+  assert.equal(first.url, "https://llama.example/v1/chat/completions");
+  assert.equal(first.init.headers.authorization, "Bearer k");
+  assert.equal(first.body.model, "qwen3.8:27b");
+  assert.equal(first.body.messages[0].role, "system");
+  assert.ok(first.body.tools.some((t) => t.function.name === "add_task"));
+  // History: system, user, assistant with tool_calls, tool result.
+  const roles = second.body.messages.map((m) => m.role);
+  assert.deepEqual(roles, ["system", "user", "assistant", "tool"]);
+  assert.equal(second.body.messages[2].tool_calls[0].function.name, "add_task");
+  assert.equal(second.body.messages[3].tool_call_id, "c1");
+  assert.ok(events.some((e) => e.type === "start" && e.provider === "llamacpp"));
+});
+
+test("bad tool JSON from a local model comes back as a tool error, not a crash", async () => {
+  const v = await tmpVault();
+  const fetch = fakeFetch([
+    [{ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "add_task", arguments: "{oops" } }] }, finish_reason: "tool_calls" }] }, "[DONE]"],
+    [{ choices: [{ delta: { content: "Sorry." }, finish_reason: "stop" }] }, "[DONE]"],
+  ]);
+  const agent = new Agent(v, { providers: loadProviders({ LLAMACPP_BASE_URL: "http://l" }, { fetch }) });
+  await agent.run({ message: "x" });
+  const toolMsg = fetch.calls[1].body.messages.find((m) => m.role === "tool");
+  assert.match(toolMsg.content, /INVALID_INPUT: arguments were not valid JSON/);
+});
+
+test("Hermes Agent gets a vault snapshot and no HQ tools", async () => {
+  const v = await tmpVault();
+  const fetch = fakeFetch([[{ choices: [{ delta: { content: "You have 2 decisions open." }, finish_reason: "stop" }] }, "[DONE]"]]);
+  const agent = new Agent(v, { providers: loadProviders({ HERMES_AGENT_BASE_URL: "https://hermes-gateway.example:8642", HERMES_AGENT_KEY: "s" }, { fetch }) });
+  const res = await agent.run({ message: "what needs me?" });
+  assert.equal(res.text, "You have 2 decisions open.");
+  const body = fetch.calls[0].body;
+  assert.equal(body.tools, undefined);
+  assert.equal(body.model, "hermes-agent");
+  assert.match(body.messages[1].content, /## Vault snapshot[\s\S]*Pick an offsite backup target/);
+});
+
+test("model list comes from /v1/models", async () => {
+  const p = new OpenAICompatProvider({ id: "llamacpp", label: "llama.cpp", baseURL: "http://l", model: "qwen3.8:27b", fetchImpl: fakeFetch([]) });
+  assert.deepEqual(await p.models(), ["qwen3.8:27b", "other"]);
+});
+
+test("switching provider starts a fresh conversation", async () => {
+  const v = await tmpVault();
+  const fetch = fakeFetch([
+    [{ choices: [{ delta: { content: "a" }, finish_reason: "stop" }] }, "[DONE]"],
+    [{ choices: [{ delta: { content: "b" }, finish_reason: "stop" }] }, "[DONE]"],
+  ]);
+  const agent = new Agent(v, { providers: loadProviders({ LLAMACPP_BASE_URL: "http://l", NOUS_API_KEY: "n" }, { fetch }) });
+  await agent.run({ conversationId: "c", providerId: "llamacpp", message: "one" });
+  await agent.run({ conversationId: "c", providerId: "nous", message: "two" });
+  assert.equal(fetch.calls[1].url, "https://inference-api.nousresearch.com/v1/chat/completions");
+  assert.equal(fetch.calls[1].body.messages.length, 2); // system + new user only
+});

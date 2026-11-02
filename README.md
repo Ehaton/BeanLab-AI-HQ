@@ -43,19 +43,23 @@ plugin too: `- [ ] Upgrade node 1 ⏫ 📅 2026-11-05`. Completing a task adds `
 
 The notes that ship in `vault/` are sample data so the dashboard has something to show. Replace them.
 
-## The agent
+## The agent and model providers
 
-The agent is Claude (`claude-opus-5-5` by default) running a tool loop in `server/agent.js`.
-Its tools: search, list, read, write, append and update-fields on notes; list, add and
-complete tasks; record a metric. All paths are confined to the vault. Hidden folders such
-as `.obsidian/` are off limits.
+The agent runs a tool loop (`server/agent.js`) against whichever provider you pick in the drawer.
+Configure any subset in `.env`; only the configured ones show up.
 
-- Replies stream into the drawer, with a chip for each tool call.
-- Conversations are kept in memory per browser tab and reset with **New chat**.
-- Server-side fallbacks are on (`fallbacks: "default"`), so a request that the model's
-  safety classifiers decline is retried on Anthropic's recommended fallback model instead
-  of failing. Remove the `betas`/`fallbacks` lines in `agent.js` to turn that off.
-- Without `ANTHROPIC_API_KEY` everything except the agent and workflows still works.
+| Provider | Set | How it talks | Vault access |
+|---|---|---|---|
+| **Claude** | `ANTHROPIC_API_KEY` (`HQ_MODEL`, default `claude-opus-5-5`) | Anthropic SDK, streaming, adaptive thinking, server-side refusal fallbacks | HQ's tools (read and write) |
+| **Nous Portal** | `NOUS_API_KEY` (`NOUS_MODEL`, default `Hermes-4-70B`) | OpenAI-compatible Chat Completions | HQ's tools |
+| **llama.cpp** | `LLAMACPP_BASE_URL`, `LLAMACPP_API_KEY`, `LLAMACPP_MODEL` | OpenAI-compatible; `llama-server` needs `--jinja` (or `jinja = true` in a preset) for tool calls | HQ's tools |
+| **Hermes Agent** | `HERMES_AGENT_BASE_URL`, `HERMES_AGENT_KEY` | Hermes Agent's API server (`API_SERVER_ENABLED=true`, port 8642) | A read-only snapshot of today's plan, open tasks, decisions and follow-ups. Hermes keeps its own tools. Set `HERMES_AGENT_TOOLS=true` to offer HQ's tools as well. |
+
+- `HQ_PROVIDER` picks the default. A workflow can pin one with `provider:` and `model:` in its frontmatter.
+- The model list in the drawer comes from each server's `/v1/models`, so llama.cpp router aliases appear automatically.
+- Switching provider starts a new chat, because each provider keeps its history in its own format.
+- Every tool call is validated before it runs. All paths are confined to the vault, and hidden folders such as `.obsidian/` are off limits. Malformed tool JSON from a local model goes back to the model as a tool error.
+- With no provider configured, everything except the agent and workflows still works.
 
 ## Workflows
 
@@ -75,7 +79,7 @@ The scheduler checks every 30 seconds while the server runs. When a workflow fir
 runs the note body as its instruction. Each run writes a receipt to `Runs/` with the output and
 every tool call. Use **Run now** on the Workflows view to test one.
 
-## Run it
+## Run it locally
 
 Needs Node 20 or newer.
 
@@ -84,29 +88,39 @@ npm install
 ```
 
 ```bash
-cp .env.example .env   # then add ANTHROPIC_API_KEY, and HQ_TOKEN if it's reachable by others
+cp .env.example .env   # fill in at least one provider
 ```
 
 ```bash
 set -a; . ./.env; set +a; npm start
 ```
 
-Open http://localhost:8787. To use your real vault, set `HQ_VAULT=/path/to/your/vault`.
+Open http://localhost:8787. To use a different vault, set `HQ_VAULT=/path/to/vault`.
 
-### Docker / homelab
+## Host it on the tailnet (HTTPS only)
 
-```bash
-docker compose up -d --build
-```
+HQ binds to `127.0.0.1:8787` by default. `tailscale serve` provides HTTPS with a tailnet certificate,
+so it is reachable only as `https://<host>.<tailnet>.ts.net` from devices the tailnet policy allows,
+and never on the LAN. The target is a small Debian 13 LXC, following the same pattern as the other services:
 
-`docker-compose.yml` mounts `HQ_VAULT_DIR` at `/vault` and binds to `HQ_BIND` (default
-`127.0.0.1`). On the homelab, set `HQ_BIND` to the host's tailnet IP so the dashboard is only reachable over
-Tailscale. Also set `HQ_TOKEN`, then open `http://<host>:8787/?token=<HQ_TOKEN>` once; the browser remembers it.
-The container runs as uid 1000, so the vault directory must be writable by that user.
+1. On a Proxmox node, create an unprivileged Debian 13 LXC (1 core, 1 GB RAM, 8 GB disk, `nesting=1,keyctl=1`).
+   Add TUN passthrough to `/etc/pve/lxc/<id>.conf`:
+   ```
+   lxc.cgroup2.devices.allow: c 10:200 rwm
+   lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
+   ```
+2. Inside the container, install Tailscale and join as `tag:server`. Then run the installer:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/chad-fiaschetti/BeanLab-AI-HQ/main/deploy/install.sh -o install.sh && bash install.sh
+   ```
+   It installs Node, clones the repo to `/opt/beanlab-hq`, creates `/etc/beanlab-hq.env` (mode 600),
+   installs the hardened `beanlab-hq` systemd unit, and runs `tailscale serve --https=443`.
+3. Fill in `/etc/beanlab-hq.env`, then `systemctl restart beanlab-hq`.
+4. Tailnet policy: admin devices already reach `tag:server` on 443. If HQ calls other tailnet services
+   (llama.cpp, Hermes), grant HQ → those hosts on `tcp:443` (and `tcp:8642` for Hermes).
 
-To edit from Obsidian on other machines, sync the vault folder with Syncthing, Obsidian Sync,
-or a git repo (for example on Gitea). The dashboard reads files fresh on every request, so
-synced edits show up on the next refresh.
+`docker-compose.yml` is still there if you'd rather run it in Docker. Set `HQ_BIND` to `127.0.0.1` and put
+`tailscale serve` in front of it the same way.
 
 ## Tests
 
@@ -115,16 +129,18 @@ npm test
 ```
 
 Covers frontmatter parsing, Tasks syntax, path confinement, task edits, the link graph,
-schedules, tool input validation and the agent loop (with a fake client).
+schedules, tool input validation, and the agent loop for every provider type (with fake clients).
 
 ## Layout
 
 ```
 server/index.js      HTTP server + JSON API (only dependency: @anthropic-ai/sdk)
 server/vault.js      Markdown/frontmatter vault access, tasks, links, metrics
-server/agent.js      Claude tool loop
+server/agent.js      Provider-agnostic tool loop
+server/providers.js  Claude (SDK) and OpenAI-compatible providers: Nous, llama.cpp, Hermes Agent
 server/scheduler.js  Workflow schedules and run receipts
 web/                 Dashboard: index.html, styles.css, app.js (no build step)
+deploy/              LXC installer and systemd unit
 vault/               Sample Obsidian vault
 test/                node:test suite
 ```
