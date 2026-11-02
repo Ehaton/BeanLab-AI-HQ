@@ -189,6 +189,7 @@ async function refreshStatus() {
     $("#chip-auto-n").textContent = `${state.status.workflows} scheduled`;
     $("#agent-model").textContent = state.status.agent ? "" : "offline";
     renderProviderPicker();
+    renderSource(state.status.source);
     renderDock();
   } catch (e) { console.warn(e); }
 }
@@ -838,6 +839,23 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+// ---------------- vault source ----------------
+function renderSource(src) {
+  const pill = $("#source-pill");
+  if (!src || src.mode === "local") { pill.hidden = true; return; }
+  pill.hidden = false;
+  pill.className = `source-pill ${src.mode}`;
+  const when = src.lastSync ? ` · synced ${fmtTime(src.lastSync)}` : "";
+  pill.textContent = { live: "Live vault", fallback: "LiveSync copy · read-only", cache: "Offline copy · read-only" }[src.mode] || src.mode;
+  pill.title = `${src.source || "no source"}${when}${src.lastError ? `\n${src.lastError}` : ""}\nClick to sync now`;
+}
+async function syncSource() {
+  const pill = $("#source-pill");
+  pill.textContent = "Syncing…";
+  try { const s = await api("source/sync", { method: "POST" }); renderSource(s); toast(s.mode === "live" ? "Vault synced from the laptop" : s.mode === "fallback" ? "Laptop unreachable: showing the latest LiveSync copy" : "No source reachable: showing the last copy"); render(state.view); }
+  catch (e) { toast(e.message); refreshStatus(); }
+}
+
 // ---------------- agent drawer ----------------
 const modelCache = new Map();
 function currentProvider() {
@@ -1017,6 +1035,9 @@ $(".spark").append(icon("spark"));
 $("#chip-inbox .chip-ico").append(icon("mail"));
 $("#chip-auto .chip-ico").append(icon("workflows"));
 $("#theme-btn").onclick = toggleTheme;
+$("#source-pill").onclick = syncSource;
+// Blocked writes (read-only fallback) and other API errors from click handlers surface as a toast.
+window.addEventListener("unhandledrejection", (e) => { if (e.reason?.message) { toast(e.reason.message); refreshStatus(); } });
 $("#capture-btn").onclick = quickCapture;
 $("#open-palette").onclick = openPalette;
 $("#chip-inbox").onclick = () => setView("inbox");

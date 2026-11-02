@@ -58,6 +58,14 @@ svg.i { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-widt
 .crumbs .brand { color: var(--accent-2); }
 .crumbs .sep, #crumb { color: var(--text-2); }
 .top-right { display: flex; align-items: center; gap: 12px; }
+.source-pill { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--text-2); border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.source-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.source-pill.live::before { background: var(--green); }
+.source-pill.fallback { border-color: color-mix(in srgb, var(--amber) 50%, transparent); color: var(--amber); }
+.source-pill.fallback::before { background: var(--amber); }
+.source-pill.cache { border-color: color-mix(in srgb, var(--red) 50%, transparent); color: var(--red); }
+.source-pill.cache::before { background: var(--red); }
+.source-pill[hidden] { display: none; }
 .clock { display: flex; align-items: baseline; gap: 10px; padding: 0 6px; }
 #clock-time { font: 600 24px var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 #clock-date { color: var(--text-2); font-size: 13px; }

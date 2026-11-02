@@ -9,6 +9,8 @@ BRANCH="${BRANCH:-main}"
 APP=/opt/beanlab-hq
 VAULT="${HQ_VAULT:-/srv/vault}"
 ENV_FILE=/etc/beanlab-hq.env
+SERVE_PORT="${HQ_SERVE_PORT:-443}"   # use another port (e.g. 8443) if 443 is already served on this host
+SEED_SAMPLE="${SEED_SAMPLE:-1}"     # 0 when the vault is mirrored from Obsidian/LiveSync
 
 apt-get update -qq
 apt-get install -y -qq git nodejs npm curl ca-certificates >/dev/null
@@ -20,9 +22,9 @@ else git clone -q --branch "$BRANCH" "$REPO" "$APP"; fi
 (cd "$APP" && npm ci --omit=dev --no-audit --no-fund --silent)
 chown -R hq:hq "$APP"
 
-# Vault: seed with the sample notes only if empty. Replace with your synced vault.
+# Vault: seed with the sample notes only if empty and asked to. A mirrored vault fills itself.
 mkdir -p "$VAULT"
-[ -n "$(ls -A "$VAULT" 2>/dev/null)" ] || cp -r "$APP/vault/." "$VAULT/"
+if [ "$SEED_SAMPLE" = 1 ] && [ -z "$(ls -A "$VAULT" 2>/dev/null)" ]; then cp -r "$APP/vault/." "$VAULT/"; fi
 chown -R hq:hq "$VAULT"
 
 if [ ! -f "$ENV_FILE" ]; then
@@ -44,5 +46,5 @@ if ! tailscale status >/dev/null 2>&1; then
   echo ">> then re-run this script."
   exit 0
 fi
-tailscale serve --bg --https=443 http://127.0.0.1:8787 >/dev/null
-echo ">> BeanLab HQ: $(tailscale serve status | head -1)"
+tailscale serve --bg --https="$SERVE_PORT" http://127.0.0.1:8787 >/dev/null
+echo ">> BeanLab HQ: https://$(tailscale status --self --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')$([ "$SERVE_PORT" = 443 ] || echo ":$SERVE_PORT")"

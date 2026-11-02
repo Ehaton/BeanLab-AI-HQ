@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { Vault, FOLDERS, isoDate, dailyTemplate, parseTaskLine } from "./vault.js";
 import { Agent } from "./agent.js";
 import { Scheduler } from "./scheduler.js";
+import { VaultMirror, ReadOnlyError } from "./mirror.js";
+import { ObsidianRestSource, LiveSyncSource } from "./sources.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(here, "../web");
@@ -15,7 +17,20 @@ const HOST = process.env.HOST || "127.0.0.1"; // front it with `tailscale serve`
 const TOKEN = process.env.HQ_TOKEN || "";
 const OWNER = process.env.HQ_OWNER || "Chad";
 
-const vault = new Vault(process.env.HQ_VAULT || path.resolve(here, "../vault"));
+const VAULT_DIR = process.env.HQ_VAULT || path.resolve(here, "../vault");
+const env = process.env;
+// Optional: mirror the real vault from the laptop's Obsidian API, falling back to LiveSync's CouchDB copy.
+const mirror = new VaultMirror({
+  dir: VAULT_DIR,
+  intervalMs: Number(env.HQ_SYNC_SECONDS || 60) * 1000,
+  primary: env.OBSIDIAN_API_URL && env.OBSIDIAN_API_KEY
+    ? new ObsidianRestSource({ baseURL: env.OBSIDIAN_API_URL, apiKey: env.OBSIDIAN_API_KEY, folder: env.HQ_VAULT_FOLDER || "" })
+    : null,
+  fallback: env.LIVESYNC_URL && env.LIVESYNC_DB && env.LIVESYNC_USER
+    ? new LiveSyncSource({ url: env.LIVESYNC_URL, db: env.LIVESYNC_DB, user: env.LIVESYNC_USER, password: env.LIVESYNC_PASSWORD || "", folder: env.HQ_VAULT_FOLDER || "" })
+    : null,
+});
+const vault = new Vault(VAULT_DIR, { guard: mirror.enabled ? mirror : null });
 const agent = new Agent(vault);
 const scheduler = new Scheduler(vault, agent);
 
@@ -33,8 +48,10 @@ async function ensureDaily(date = todayStr()) {
 }
 
 async function planFor(date = todayStr()) {
-  const rel = await ensureDaily(date);
-  const note = await vault.read(rel);
+  let rel = `${FOLDERS.daily}/${date}.md`;
+  try { rel = await ensureDaily(date); } catch (e) { if (!(e instanceof ReadOnlyError)) throw e; }
+  const note = await vault.read(rel).catch(() => null);
+  if (!note) return { file: rel, items: [] };
   const lines = note.raw.split("\n");
   const start = lines.findIndex((l) => /^##\s+Plan/i.test(l));
   if (start < 0) return { file: rel, items: [] };
@@ -182,7 +199,10 @@ async function serveStatic(res, pathname) {
 }
 
 const routes = {
+  "GET /api/source": () => mirror.status(),
+  "POST /api/source/sync": () => mirror.sync(),
   "GET /api/status": async () => ({
+    source: mirror.status(),
     owner: OWNER,
     agent: agent.enabled,
     providers: agent.describe(),
@@ -304,7 +324,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+await mirror.load();
 server.listen(PORT, HOST, () => {
-  console.log(`BeanLab HQ on http://${HOST}:${PORT}  vault=${vault.root}  providers=${agent.enabled ? agent.describe().map((p) => `${p.id}${p.default ? "*" : ""}:${p.model || "auto"}`).join(",") : "none (agent offline)"}  auth=${TOKEN ? "token" : "none"}`);
+  mirror.start();
+  console.log(`BeanLab HQ on http://${HOST}:${PORT}  vault=${vault.root}  providers=${agent.enabled ? agent.describe().map((p) => `${p.id}${p.default ? "*" : ""}:${p.model || "auto"}`).join(",") : "none (agent offline)"}  auth=${TOKEN ? "token" : "none"}  vault-source=${mirror.enabled ? [mirror.primary?.id, mirror.fallback?.id].filter(Boolean).join("->") : "local folder"}`);
   scheduler.start();
 });

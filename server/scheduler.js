@@ -74,6 +74,8 @@ export class Scheduler {
 
   async tick() {
     if (!this.agent.enabled) return;
+    // Workflows write to the vault; skip them while the mirror is read-only (laptop unreachable).
+    if (this.vault.guard && !this.vault.guard.writable) return;
     const now = new Date();
     const stamp = `${isoDate(now)} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     for (const wf of await this.workflows()) {

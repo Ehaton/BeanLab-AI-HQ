@@ -236,3 +236,133 @@ test("switching provider starts a fresh conversation", async () => {
   assert.equal(fetch.calls[1].url, "https://inference-api.nousresearch.com/v1/chat/completions");
   assert.equal(fetch.calls[1].body.messages.length, 2); // system + new user only
 });
+
+// ---- Vault sources: Obsidian REST API (live) with LiveSync CouchDB fallback ----
+import { VaultMirror, ReadOnlyError } from "../server/mirror.js";
+import { ObsidianRestSource, LiveSyncSource, EncryptedVaultError } from "../server/sources.js";
+
+// Minimal Obsidian Local REST API: GET /, GET /vault/<dir>/, GET|PUT /vault/<file>
+function fakeObsidian(files) {
+  const state = { up: true, puts: [] };
+  const fetch = async (url, init = {}) => {
+    if (!state.up) throw new TypeError("fetch failed");
+    const u = new URL(url);
+    if (init.headers?.authorization !== "Bearer ok") return new Response("{}", { status: 401 });
+    if (u.pathname === "/") return Response.json({ status: "OK", authenticated: true });
+    if (u.pathname === "/search/") return new Response("[]", { status: 400 });
+    const p = decodeURIComponent(u.pathname.replace(/^\/vault\/?/, ""));
+    if (init.method === "PUT") { files[p] = { content: init.body, mtime: Date.now() }; state.puts.push(p); return new Response(null, { status: 204 }); }
+    if (p === "" || p.endsWith("/")) {
+      const names = new Set();
+      for (const f of Object.keys(files)) if (f.startsWith(p)) { const rest = f.slice(p.length); names.add(rest.includes("/") ? rest.split("/")[0] + "/" : rest); }
+      return Response.json({ files: [...names] });
+    }
+    const f = files[p];
+    return f ? Response.json({ content: f.content, stat: { mtime: f.mtime } }) : new Response("{}", { status: 404 });
+  };
+  return { fetch, files, state };
+}
+
+// Minimal CouchDB holding a LiveSync database.
+function fakeCouch(docs) {
+  const state = { up: true };
+  const fetch = async (url, init = {}) => {
+    if (!state.up) throw new TypeError("fetch failed");
+    const u = new URL(url);
+    if (!String(init.headers?.authorization).startsWith("Basic ")) return new Response("{}", { status: 401 });
+    if (u.pathname === "/vaultdb") return Response.json({ doc_count: docs.length });
+    if (u.pathname === "/vaultdb/_changes") {
+      const since = Number(u.searchParams.get("since") || 0);
+      const rows = docs.map((d, i) => ({ seq: i + 1, id: d._id, doc: d, deleted: d._deleted })).filter((r) => r.seq > since);
+      return Response.json({ results: rows, last_seq: docs.length });
+    }
+    if (u.pathname === "/vaultdb/_all_docs") {
+      const { keys } = JSON.parse(init.body);
+      return Response.json({ rows: keys.map((k) => ({ key: k, doc: docs.find((d) => d._id === k) })) });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  return { fetch, docs, state };
+}
+
+const liveSyncDocs = () => [
+  { _id: "h:a1", type: "leaf", data: "---\nstatus: active\n---\n# Phone edit\n" },
+  { _id: "h:a2", type: "leaf", data: "- [ ] Written on the iPhone 📅 2026-11-03\n" },
+  { _id: "projects/phone edit.md", path: "Projects/Phone Edit.md", type: "plain", children: ["h:a1", "h:a2"], mtime: 1762000000000, ctime: 1, size: 10 },
+  { _id: "h:b1", type: "leaf", data: Buffer.from("date,metric,value\n2026-11-01,Services up,24\n").toString("base64") },
+  { _id: "metrics/metrics.csv", path: "Metrics/metrics.csv", type: "newnote", children: ["h:b1"], mtime: 1762000000000 },
+  { _id: "i:.obsidian/app.json", path: ".obsidian/app.json", type: "plain", children: [] },
+  { _id: "h:c1", type: "leaf", data: "x" },
+  { _id: "attachments/pic.png", path: "attachments/pic.png", type: "newnote", children: ["h:c1"], mtime: 1 },
+];
+
+async function mirrorSetup() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hq-mirror-"));
+  const obs = fakeObsidian({ "Projects/Laptop.md": { content: "# Laptop\n\n- [ ] From the laptop\n", mtime: 1762000000000 }, "Daily/2026-11-02.md": { content: "# 2026-11-02\n\n## Plan\n", mtime: 1762000000000 } });
+  const couch = fakeCouch(liveSyncDocs());
+  const mirror = new VaultMirror({
+    dir,
+    primary: new ObsidianRestSource({ baseURL: "https://bean-laptop.example:27124", apiKey: "ok", fetchImpl: obs.fetch }),
+    fallback: new LiveSyncSource({ url: "http://127.0.0.1:5984", db: "vaultdb", user: "hq", password: "pw", fetchImpl: couch.fetch }),
+    log: () => {},
+  });
+  await mirror.load();
+  return { dir, obs, couch, mirror, vault: new Vault(dir, { guard: mirror }) };
+}
+
+test("mirror reads the live vault from the Obsidian API and writes go to the laptop first", async () => {
+  const { obs, mirror, vault } = await mirrorSetup();
+  const s = await mirror.sync();
+  assert.equal(s.mode, "live");
+  assert.equal(s.writable, true);
+  assert.deepEqual((await vault.listFiles()).sort(), ["Daily/2026-11-02.md", "Projects/Laptop.md"]);
+  await vault.addTask("Added from HQ", { file: "Projects/Laptop.md" });
+  assert.deepEqual(obs.state.puts, ["Projects/Laptop.md"]);
+  assert.match(obs.files["Projects/Laptop.md"].content, /- \[ \] From the laptop\n- \[ \] Added from HQ/);
+  // A laptop-side edit made between syncs is not clobbered: prepare() re-reads before modifying.
+  obs.files["Projects/Laptop.md"].content += "- [ ] Edited in Obsidian meanwhile\n";
+  await vault.addTask("Second HQ task", { file: "Projects/Laptop.md" });
+  assert.match(obs.files["Projects/Laptop.md"].content, /meanwhile\n- \[ \] Second HQ task/);
+});
+
+test("laptop offline: mirror switches to the LiveSync copy and blocks writes", async () => {
+  const { obs, mirror, vault } = await mirrorSetup();
+  await mirror.sync();
+  obs.state.up = false;
+  const s = await mirror.sync();
+  assert.equal(s.mode, "fallback");
+  assert.equal(s.writable, false);
+  assert.match(s.lastError, /Obsidian/);
+  const phone = await vault.read("Projects/Phone Edit.md");
+  assert.equal(phone.data.status, "active");
+  assert.match(phone.body, /Written on the iPhone/);
+  assert.match((await vault.read("Metrics/metrics.csv")).raw, /Services up,24/); // base64 "newnote" decoded
+  assert.equal(await vault.exists("attachments/pic.png"), false); // only .md/.csv mirrored
+  await assert.rejects(vault.addTask("nope", { file: "Projects/Laptop.md" }), ReadOnlyError);
+  // Laptop back: live again, writable again.
+  obs.state.up = true;
+  assert.equal((await mirror.sync()).mode, "live");
+});
+
+test("nothing reachable: serve the last copy read-only", async () => {
+  const { obs, couch, mirror, vault } = await mirrorSetup();
+  await mirror.sync();
+  obs.state.up = false;
+  couch.state.up = false;
+  const s = await mirror.sync();
+  assert.equal(s.mode, "cache");
+  assert.ok((await vault.listFiles()).includes("Projects/Laptop.md"));
+  await assert.rejects(vault.write("Projects/New.md", "x"), ReadOnlyError);
+});
+
+test("LiveSync: incremental changes, deletions, encrypted databases are refused", async () => {
+  const couch = fakeCouch(liveSyncDocs());
+  const src = new LiveSyncSource({ url: "http://c", db: "vaultdb", user: "u", password: "p", fetchImpl: couch.fetch });
+  const first = await src.changes("0");
+  assert.deepEqual(first.files.map((f) => f.rel).sort(), ["Metrics/metrics.csv", "Projects/Phone Edit.md"]);
+  couch.docs.push({ _id: "projects/phone edit.md", path: "Projects/Phone Edit.md", type: "plain", children: [], deleted: true, mtime: 2 });
+  const next = await src.changes(String(first.seq));
+  assert.deepEqual(next.files, [{ rel: "Projects/Phone Edit.md", deleted: true, mtime: 2 }]);
+  const enc = fakeCouch([{ _id: "h:+x1", type: "leaf", data: "%~garbled" }, { _id: "f:abc", path: "Secret.md", type: "plain", children: ["h:+x1"], mtime: 1 }]);
+  await assert.rejects(new LiveSyncSource({ url: "http://c", db: "vaultdb", user: "u", password: "p", fetchImpl: enc.fetch }).changes("0"), EncryptedVaultError);
+});

@@ -61,6 +61,23 @@ Configure any subset in `.env`; only the configured ones show up.
 - Every tool call is validated before it runs. All paths are confined to the vault, and hidden folders such as `.obsidian/` are off limits. Malformed tool JSON from a local model goes back to the model as a tool error.
 - With no provider configured, everything except the agent and workflows still works.
 
+## Where the vault comes from
+
+By default `HQ_VAULT` is just a folder. To work on your real Obsidian vault instead, configure one or both
+sources. HQ then keeps a local mirror in `HQ_VAULT` and picks a source every `HQ_SYNC_SECONDS` (default 60):
+
+| Mode | When | Reads | Writes |
+|---|---|---|---|
+| **Live vault** | The laptop's [Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) answers (`OBSIDIAN_API_URL`, `OBSIDIAN_API_KEY`) | The live vault | Sent to the laptop first, then mirrored. Before each change HQ re-reads the note, so edits made in Obsidian aren't overwritten. |
+| **LiveSync copy** | The laptop is unreachable, but CouchDB answers (`LIVESYNC_URL`, `LIVESYNC_DB`, `LIVESYNC_USER`, `LIVESYNC_PASSWORD`) | The latest synced state, including edits made on your phone | Paused: HQ is read-only and scheduled workflows are skipped. HQ never writes to CouchDB. |
+| **Offline copy** | Neither answers | The last mirrored copy | Paused |
+
+- A pill in the top bar shows the current mode; click it to sync now.
+- Only `.md` and `.csv` files are mirrored.
+- `HQ_VAULT_FOLDER` limits HQ to one folder of the vault (for example `BeanLab HQ`), so its `Projects/`, `Daily/` and other folders don't mix with your own notes.
+- LiveSync databases with end-to-end encryption can't be read. HQ reports that instead of showing garbage.
+- `deploy/livesync-reader.sh` creates a dedicated `hq-reader` CouchDB login and writes the `LIVESYNC_*` settings for you.
+
 ## Workflows
 
 A workflow is a note in `Workflows/`:
@@ -118,6 +135,11 @@ and never on the LAN. The target is a small Debian 13 LXC, following the same pa
 3. Fill in `/etc/beanlab-hq.env`, then `systemctl restart beanlab-hq`.
 4. Tailnet policy: admin devices already reach `tag:server` on 443. If HQ calls other tailnet services
    (llama.cpp, Hermes), grant HQ → those hosts on `tcp:443` (and `tcp:8642` for Hermes).
+
+**Running on the LiveSync LXC (102 on kidneybean).** CouchDB already holds 443 there, so install with
+`HQ_SERVE_PORT=8443 SEED_SAMPLE=0 bash install.sh`. HQ is then at `https://obsidian-livesync.<tailnet>.ts.net:8443`.
+It reads LiveSync over `127.0.0.1:5984`. The tailnet policy needs a grant from `obsidian-livesync` to
+`bean-laptop:27124`.
 
 `docker-compose.yml` is still there if you'd rather run it in Docker. Set `HQ_BIND` to `127.0.0.1` and put
 `tailscale serve` in front of it the same way.

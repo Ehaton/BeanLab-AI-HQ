@@ -15,8 +15,24 @@ export const FOLDERS = {
 };
 
 export class Vault {
-  constructor(root) {
+  /**
+   * @param {string} root
+   * @param {{ guard?: { prepare(rel: string): Promise<void>, commit(rel: string, content: string, writeLocal: () => Promise<void>): Promise<void> } }} [opts]
+   *   `guard` (a VaultMirror) sends writes to the real vault first and blocks them while it is read-only.
+   */
+  constructor(root, { guard = null } = {}) {
     this.root = path.resolve(root);
+    this.guard = guard;
+  }
+
+  // Every write goes through here so the guard sees it.
+  async commit(abs, content) {
+    const writeLocal = async () => {
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content, "utf8");
+    };
+    if (this.guard) await this.guard.commit(this.rel(abs), content, writeLocal);
+    else await writeLocal();
   }
 
   // Confine any caller-supplied (including model-supplied) path to the vault root.
@@ -48,8 +64,7 @@ export class Vault {
 
   async write(rel, content) {
     const abs = this.resolve(rel);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, content, "utf8");
+    await this.commit(abs, content);
     return this.rel(abs);
   }
 
@@ -59,17 +74,16 @@ export class Vault {
 
   async append(rel, text) {
     const abs = this.resolve(rel);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    let prefix = "";
-    try {
-      const cur = await fs.readFile(abs, "utf8");
-      if (cur.length && !cur.endsWith("\n")) prefix = "\n";
-    } catch { /* new file */ }
-    await fs.appendFile(abs, prefix + text + (text.endsWith("\n") ? "" : "\n"), "utf8");
+    await this.guard?.prepare(this.rel(abs));
+    let cur = "";
+    try { cur = await fs.readFile(abs, "utf8"); } catch { /* new file */ }
+    const prefix = cur.length && !cur.endsWith("\n") ? "\n" : "";
+    await this.commit(abs, cur + prefix + text + (text.endsWith("\n") ? "" : "\n"));
     return this.rel(abs);
   }
 
   async updateData(rel, patch) {
+    await this.guard?.prepare(this.rel(this.resolve(rel)));
     const note = await this.read(rel);
     const data = { ...note.data, ...patch };
     for (const [k, v] of Object.entries(patch)) if (v === null) delete data[k];
@@ -142,6 +156,7 @@ export class Vault {
     const [file, lineStr] = String(id).split("#");
     const lineNo = Number(lineStr);
     const abs = this.resolve(file);
+    await this.guard?.prepare(this.rel(abs));
     const lines = (await fs.readFile(abs, "utf8")).split("\n");
     const line = lines[lineNo - 1];
     if (!line || !parseTaskLine(line)) throw new Error(`no task at ${id}`);
@@ -149,7 +164,7 @@ export class Vault {
     lines[lineNo - 1] = done
       ? line.replace(/- \[ \]/, "- [x]").replace(/\s*✅ \d{4}-\d{2}-\d{2}/, "") + ` ✅ ${today}`
       : line.replace(/- \[[xX]\]/, "- [ ]").replace(/\s*✅ \d{4}-\d{2}-\d{2}/, "");
-    await fs.writeFile(abs, lines.join("\n"), "utf8");
+    await this.commit(abs, lines.join("\n"));
     return parseTaskLine(lines[lineNo - 1]);
   }
 
