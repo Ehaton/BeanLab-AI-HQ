@@ -18,7 +18,7 @@ export function firstPara(body) {
 }
 
 export class Domain {
-  constructor(vault, layout, { owner = "Chad" } = {}) {
+  constructor(vault, layout, { owner = "owner" } = {}) {
     this.vault = vault;
     this.L = layout;
     this.owner = owner;

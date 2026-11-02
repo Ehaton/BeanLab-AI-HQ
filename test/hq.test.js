@@ -210,7 +210,7 @@ test("bad tool JSON from a local model comes back as a tool error, not a crash",
 test("Hermes Agent gets a vault snapshot and no HQ tools", async () => {
   const v = await tmpVault();
   const fetch = fakeFetch([[{ choices: [{ delta: { content: "You have 2 decisions open." }, finish_reason: "stop" }] }, "[DONE]"]]);
-  const agent = new Agent(v, { providers: loadProviders({ HERMES_AGENT_BASE_URL: "https://hermes-gateway.example:8642", HERMES_AGENT_KEY: "s" }, { fetch }) });
+  const agent = new Agent(v, { providers: loadProviders({ HERMES_AGENT_BASE_URL: "https://hermes.example:8642", HERMES_AGENT_KEY: "s" }, { fetch }) });
   const res = await agent.run({ message: "what needs me?" });
   assert.equal(res.text, "You have 2 decisions open.");
   const body = fetch.calls[0].body;
@@ -303,7 +303,7 @@ async function mirrorSetup() {
   const couch = fakeCouch(liveSyncDocs());
   const mirror = new VaultMirror({
     dir,
-    primary: new ObsidianRestSource({ baseURL: "https://bean-laptop.example:27124", apiKey: "ok", fetchImpl: obs.fetch }),
+    primary: new ObsidianRestSource({ baseURL: "https://laptop.example:27124", apiKey: "ok", fetchImpl: obs.fetch }),
     fallback: new LiveSyncSource({ url: "http://127.0.0.1:5984", db: "vaultdb", user: "hq", password: "pw", fetchImpl: couch.fetch }),
     log: () => {},
   });
@@ -370,7 +370,7 @@ test("LiveSync: incremental changes, deletions, encrypted databases are refused"
 
 test("agent can list any vault folder, not just HQ's", async () => {
   const v = await tmpVault();
-  await v.write("Notes/Homelab/Router.md", "---\nhost: networkbean\n---\n# Router\n");
+  await v.write("Notes/Homelab/Router.md", "---\nhost: router-01\n---\n# Router\n");
   const client = fakeClient([
     { stop_reason: "tool_use", content: [
       { type: "tool_use", id: "t1", name: "list_notes", input: { folder: "Notes/Homelab" } },

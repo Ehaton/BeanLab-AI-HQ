@@ -955,7 +955,7 @@ function agentEmpty() {
   const offline = state.status && !state.status.agent;
   chat.replaceChildren(h("div", { class: "agent-empty" },
     h("span", { class: "spark" }, icon("spark")),
-    h("h2", {}, offline ? "The agent is offline" : `What can I take off your plate, ${state.status?.owner || "boss"}?`),
+    h("h2", {}, offline ? "The agent is offline" : `What can I take off your plate${state.status?.owner ? `, ${state.status.owner}` : ""}?`),
     h("p", {}, offline ? "Configure a provider on the server (ANTHROPIC_API_KEY, NOUS_API_KEY, LLAMACPP_BASE_URL or HERMES_AGENT_BASE_URL) and restart it. Everything else in HQ works without one."
       : currentProvider()?.tools === false ? `${currentProvider().label} runs its own tools. HQ sends it a snapshot of today's plan, open tasks, decisions and follow-ups, but it can't edit the vault from here.`
       : "I can read and edit the vault: tasks, projects, people, decisions, signals and metrics."),

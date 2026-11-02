@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Server starts with the sample vault
+        run: |
+          PORT=8799 node server/index.js > server.log 2>&1 &
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8799/api/status > /dev/null && break; sleep 0.5; done
+          curl -fs http://127.0.0.1:8799/api/status
+          curl -fs http://127.0.0.1:8799/ | grep -q "<title>BeanLab HQ</title>"

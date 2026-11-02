@@ -16,7 +16,7 @@ const WEB = path.resolve(here, "../web");
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1"; // front it with `tailscale serve` for HTTPS on the tailnet
 const TOKEN = process.env.HQ_TOKEN || "";
-const OWNER = process.env.HQ_OWNER || "Chad";
+const OWNER = process.env.HQ_OWNER || ""; // optional first name for the agent greeting
 
 const VAULT_DIR = process.env.HQ_VAULT || path.resolve(here, "../vault");
 const env = process.env;
@@ -43,7 +43,7 @@ const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; cha
 
 // ---------------- domain ----------------
 // Everything the views show comes from the vault through the layout profile (server/layout.js).
-const domain = new Domain(vault, LAYOUT, { owner: OWNER });
+const domain = new Domain(vault, LAYOUT, { owner: OWNER || "owner" });
 agent.domain = domain; // snapshot for tool-less providers (Hermes Agent)
 const todayStr = () => isoDate(new Date());
 

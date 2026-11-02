@@ -1,5 +1,10 @@
 # BeanLab HQ
 
+[![tests](https://github.com/chad-fiaschetti/BeanLab-AI-HQ/actions/workflows/test.yml/badge.svg)](https://github.com/chad-fiaschetti/BeanLab-AI-HQ/actions/workflows/test.yml)
+![node](https://img.shields.io/badge/node-%E2%89%A520-339933)
+![dependencies](https://img.shields.io/badge/runtime%20deps-1-8b7cf6)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A self-hosted headquarters for one person's projects, people, content, metrics and homelab chores.
 It's a dashboard over your **Obsidian vault**, with an **AI agent** that can read and edit that vault and
 **scheduled workflows** that leave a receipt for every run.
@@ -20,7 +25,16 @@ same projects, tasks and notes HQ shows.
 - [Security notes](#security-notes)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
-- [Roadmap](ROADMAP.md) · [License](LICENSE)
+- [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
+
+**Five-minute try-out** (Node 20+, no keys needed to look around):
+
+```bash
+git clone https://github.com/chad-fiaschetti/BeanLab-AI-HQ.git && cd BeanLab-AI-HQ && npm install && npm start
+```
+
+Then open http://localhost:8787. You get the bundled sample vault. Add a model provider and point it at your own vault
+with the [setup guide](#setup).
 
 ## Current state
 
@@ -29,8 +43,9 @@ same projects, tasks and notes HQ shows.
 | Dashboard (10 views, keyboard-driven, light/dark, phone layout) | Working |
 | Agent with Claude, Nous Portal, llama.cpp and Hermes Agent | Working. llama.cpp and Hermes Agent tested live; Claude and Nous Portal tested against mocks only |
 | Scheduled workflows with run receipts | Working |
-| Vault mirroring: Obsidian Local REST API (live), with read-only fallbacks to a vault share (SMB/NFS folder) or LiveSync CouchDB | Working against mocks. On BeanLab the keys are set; waiting on the tailnet grant and the share mount |
-| Deployment | Installed on the LiveSync LXC as a systemd service, HTTPS on `:8443` via `tailscale serve`. Needs the tailnet policy grant and keys (see [ROADMAP](ROADMAP.md)) |
+| Vault mirroring: Obsidian Local REST API (live, write-through), then a vault share (SMB/NFS folder, optionally writable), then LiveSync CouchDB (read-only) | Working; in daily use against a ~660-note vault |
+| Deployment | Debian LXC installer + hardened systemd unit, HTTPS on the tailnet via `tailscale serve`; Docker Compose as an alternative | Working |
+| Look and feel | Graphite/violet Obsidian-style theme with a soft ambient backdrop, light theme, phone layout | Working |
 | Vault mapping | Layout profiles (`sample`, `numbered-para`): HQ follows the vault's own types, templates, daily notes, clippings, inbox, Open Issues, drop folder and agent rules |
 | Tests | 37 `node:test` cases (sample vault and a numbered-PARA vault), all passing |
 
@@ -235,7 +250,7 @@ reach everything):
 ```jsonc
 { "src": ["hq-host"], "dst": ["laptop"],         "ip": ["tcp:27124"] }, // Obsidian Local REST API
 { "src": ["hq-host"], "dst": ["llama"],          "ip": ["tcp:443"]   }, // llama.cpp via tailscale serve
-{ "src": ["hq-host"], "dst": ["hermes-gateway"], "ip": ["tcp:8642"]  }, // Hermes Agent API server
+{ "src": ["hq-host"], "dst": ["hermes"],         "ip": ["tcp:8642"]  }, // Hermes Agent API server
 ```
 
 | Port | Where | What |
@@ -350,7 +365,7 @@ All settings are environment variables (`.env` locally, `/etc/beanlab-hq.env` on
 | `HQ_GRAPH_MAX_NODES` | `500` | Graph view cap (most-linked notes win) |
 | `HQ_MAX_TOOL_TURNS` | `12` | Max agent tool rounds per message |
 | `HQ_TOKEN` | – | Optional shared secret on top of the tailnet ACL; open once as `https://host/?token=…` |
-| `HQ_OWNER` | `Chad` | Name used in the agent greeting |
+| `HQ_OWNER` | – | Optional first name for the agent greeting |
 | `HOST`, `PORT` | `127.0.0.1`, `8787` | Listen address |
 
 ## Vault layouts: mapping HQ onto your vault
