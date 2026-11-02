@@ -17,7 +17,11 @@ apt-get install -y -qq git nodejs npm curl ca-certificates >/dev/null
 node -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' || { echo "Node 20+ required"; exit 1; }
 
 id hq >/dev/null 2>&1 || useradd --system --home "$APP" --shell /usr/sbin/nologin hq
-if [ -d "$APP/.git" ]; then git -C "$APP" fetch -q origin "$BRANCH" && git -C "$APP" reset -q --hard "origin/$BRANCH"
+if [ -n "${SRC:-}" ]; then
+  # Install from a local copy (e.g. a tarball sent over SSH) instead of cloning; the repo may be private.
+  mkdir -p "$APP"
+  tar -C "$SRC" --exclude=node_modules --exclude=.git -cf - . | tar -C "$APP" -xf -
+elif [ -d "$APP/.git" ]; then git -C "$APP" fetch -q origin "$BRANCH" && git -C "$APP" reset -q --hard "origin/$BRANCH"
 else git clone -q --branch "$BRANCH" "$REPO" "$APP"; fi
 (cd "$APP" && npm ci --omit=dev --no-audit --no-fund --silent)
 chown -R hq:hq "$APP"
