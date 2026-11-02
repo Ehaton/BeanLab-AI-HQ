@@ -1,6 +1,6 @@
 // Workflows: each note in Workflows/ is an automation. Frontmatter sets the schedule,
 // the body is the instruction the agent follows. Every run leaves a receipt in Runs/.
-import { FOLDERS, isoDate } from "./vault.js";
+import { FOLDERS, isoDate, LAYOUT } from "./vault.js";
 
 const DAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
@@ -27,7 +27,8 @@ export function nextRun(wf, from = new Date()) {
 }
 
 export class Scheduler {
-  constructor(vault, agent, { log = console.log } = {}) {
+  constructor(vault, agent, { log = console.log, layout = LAYOUT } = {}) {
+    this.layout = layout;
     this.vault = vault;
     this.agent = agent;
     this.log = log;
@@ -43,6 +44,31 @@ export class Scheduler {
 
   stop() {
     clearInterval(this.timer);
+  }
+
+  /** Frontmatter every HQ-owned note gets, following the vault's standard when the layout has one. */
+  hqFields(extra = {}) {
+    const L = this.layout;
+    const fm = { ...extra };
+    if (L.hub) fm.up = `[[${L.hub.path.split("/").pop().replace(/\.md$/, "")}]]`;
+    if (L.standard.required.includes("tags")) fm.tags = fm.tags || ["homelab", "hermes"];
+    if (L.standard.required.includes("updated")) fm.updated = isoDate(new Date());
+    if (L.standard.source) fm.source = L.standard.source;
+    return fm;
+  }
+
+  async ensureHub() {
+    const hub = this.layout.hub;
+    if (!hub || (await this.vault.exists(hub.path))) return;
+    await this.vault.writeNote(hub.path, { type: "moc", status: "active", up: hub.up, tags: hub.tags || [], updated: isoDate(new Date()), source: this.layout.standard.source },
+      `# BeanLab HQ\n\nNotes kept by BeanLab HQ: workflows, run receipts, the reading list and metrics.\n`);
+  }
+
+  async create(b) {
+    const name = String(b.name || "").replace(/[\\/:*?"<>|#^[\]]/g, "").trim() || `Automation ${Date.now()}`;
+    await this.ensureHub();
+    const fm = this.hqFields({ type: "workflow", status: "active", description: b.description || "", schedule: b.schedule || "", days: b.days || "weekdays", enabled: true, ...(b.provider ? { provider: b.provider } : {}), ...(b.model ? { model: b.model } : {}) });
+    await this.vault.writeNote(`${FOLDERS.workflows}/${name}.md`, fm, `${b.instruction || b.description || ""}\n`);
   }
 
   async workflows() {
@@ -102,6 +128,7 @@ export class Scheduler {
     try {
       const res = await this.agent.run({
         conversationId: `workflow:${path}:${started.getTime()}`,
+        mode: "workflow",
         providerId: wf.provider || undefined,
         model: wf.model || undefined,
         message: `Run the workflow "${wf.name}".\n\n${wf.instruction}`,
@@ -124,9 +151,10 @@ export class Scheduler {
     const slug = wf.name.replace(/[^\w -]/g, "").replace(/\s+/g, "-").toLowerCase();
     const hhmm = `${String(started.getHours()).padStart(2, "0")}${String(started.getMinutes()).padStart(2, "0")}`;
     const receipt = `${FOLDERS.runs}/${isoDate(started)}-${hhmm}-${slug}.md`;
+    await this.ensureHub().catch(() => {});
     await this.vault.writeNote(
       receipt,
-      { type: "run", workflow: wf.name, status, trigger, provider: provider?.id || "none", model: wf.model || provider?.model || "", started: started.toISOString(), seconds },
+      this.hqFields({ type: "run", workflow: wf.name, status, trigger, provider: provider?.id || "none", model: wf.model || provider?.model || "", started: started.toISOString(), seconds }),
       `# ${wf.name} · ${isoDate(started)}\n\nWorkflow: [[${wf.path.split("/").pop().replace(/\.md$/, "")}]]\n\n## Output\n\n${output || "_(no output)_"}\n\n## Steps\n\n${steps.join("\n") || "_(no tool calls)_"}\n`,
     );
     this.log(`workflow ${wf.name}: ${status} in ${seconds}s -> ${receipt}`);

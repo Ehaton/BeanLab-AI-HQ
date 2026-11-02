@@ -17,9 +17,17 @@ reading the whole vault (`HQ_VAULT_FOLDER` empty) with HQ's own notes under `HQ_
 - [x] Verified 2026-11-02: HQ is **Live vault** (662 notes from the laptop); the share fallback reads the same 662; llama.cpp and Hermes Agent answer through HQ over HTTPS
 - [ ] First live test of Claude and Nous Portal (only tested against mocks so far); confirm Nous model IDs from `/v1/models`
 - [ ] Paste the cleaned-up tailnet policy (beanlab-ops `bff2ead`: dead hosts pruned, new aliases)
+- [x] Map HQ onto the real vault: `HQ_LAYOUT=numbered-para` (types, templates, daily notes, clippings, inbox, Open Issues, `Hermes-Inbox` drops, agent rules)
+- [ ] Delete the three empty `BeanLab HQ/Daily/2026-11-0{1,2,3}.md` stubs the first version created (HQ now uses `01-Personal/Daily-Notes`)
+- [ ] Hermes clip filing (`hermes_rag.py organize --apply`) hasn't run since 2026-11-01: 84 clips unfiled. Schedule it again (HQ flags it in Needs you)
 - [ ] Decide on `HQ_TOKEN` (optional extra secret on top of the tailnet ACL)
 
 ## Next
+
+- [ ] **Move/file notes from HQ** (inbox → home folder per Vault Standards) through the Obsidian API's move, keeping links intact
+- [ ] **Full-page capture**: fetch and convert a link's article text like Web Clipper (today HQ saves the link; Web Clipper or Hermes `ingest` add the text)
+- [ ] **TaskNotes support**: show TaskNotes task notes (status/priority/due frontmatter) alongside checkbox tasks
+- [ ] **Weekly review** from `Templates/Weekly-Review.md` as a workflow that writes to `01-Personal/Weekly-Reviews` when asked
 
 - [ ] **E2EE support for the LiveSync fallback**: decrypt v2 chunks and obfuscated paths with the vault passphrase (`LIVESYNC_PASSPHRASE`); only needed if the vault share isn't available
 - [ ] **HQ as an MCP server** so Hermes Agent (and other agents) can use HQ's vault tools directly instead of a snapshot
@@ -51,4 +59,5 @@ reading the whole vault (`HQ_VAULT_FOLDER` empty) with HQ's own notes under `HQ_
 - [x] Vault mirror: Obsidian Local REST API (live, write-through) with read-only fallbacks: vault share folder, then LiveSync CouchDB
 - [x] Whole-vault reading, with HQ's own folders under `HQ_HOME`
 - [x] Tailnet-only HTTPS deployment: LXC installer, hardened systemd unit, `tailscale serve`
-- [x] Test suite (23 tests)
+- [x] Vault layout profiles: notes found by type, created from the vault's templates, agent rules from AGENTS.md
+- [x] Test suite (35 tests)

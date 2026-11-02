@@ -16,7 +16,7 @@ same projects, tasks and notes HQ shows.
 - [Networking](#networking)
 - [Setup](#setup)
 - [Configuration reference](#configuration-reference)
-- [Vault format](#vault-format)
+- [Vault layouts](#vault-layouts-mapping-hq-onto-your-vault)
 - [Security notes](#security-notes)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
@@ -31,7 +31,8 @@ same projects, tasks and notes HQ shows.
 | Scheduled workflows with run receipts | Working |
 | Vault mirroring: Obsidian Local REST API (live), with read-only fallbacks to a vault share (SMB/NFS folder) or LiveSync CouchDB | Working against mocks. On BeanLab the keys are set; waiting on the tailnet grant and the share mount |
 | Deployment | Installed on the LiveSync LXC as a systemd service, HTTPS on `:8443` via `tailscale serve`. Needs the tailnet policy grant and keys (see [ROADMAP](ROADMAP.md)) |
-| Tests | 23 `node:test` cases, all passing |
+| Vault mapping | Layout profiles (`sample`, `numbered-para`): HQ follows the vault's own types, templates, daily notes, clippings, inbox, Open Issues, drop folder and agent rules |
+| Tests | 35 `node:test` cases (sample vault and a numbered-PARA vault), all passing |
 
 See [ROADMAP.md](ROADMAP.md) for what's next.
 
@@ -56,8 +57,8 @@ See [ROADMAP.md](ROADMAP.md) for what's next.
 |---|---|---|
 | `1` | Home | A feed of cards: things waiting on you, active projects, follow-ups due, saved signals, workflow status. `←` `→` flip, `↵` opens. |
 | `2` | Today | The `## Plan` section of today's daily note. Drag to reorder, **Done** to tick, `+` to pull in a suggestion. |
-| `3` | Needs you | Resolve or snooze decisions; log a follow-up with the next action and date; hand anything to the agent. `↑` `↓` move. |
-| `4` | Content | Capture a link or idea (it becomes a note), keep it for later, or archive it. |
+| `3` | Needs you | One queue: follow-ups due, decisions, open issues, unfiled inbox notes, a clipping backlog and stuck dropped files. Decide, snooze, tick off, log a follow-up or hand it to the agent. `↑` `↓` move. |
+| `4` | Content | Clippings by topic (unfiled ones first), search, a reading list (for later / archived), capture a link or idea, and the dropped-files queue. |
 | `5` | Metrics | Click cards to overlay series; **Record value** appends to the CSV. |
 | `6` | Projects | Click a row to open the project note. **+ Project** creates one. |
 | `7` | People | Bucketed by needs action / waiting / coming up; search by name, org or next action. |
@@ -338,7 +339,9 @@ All settings are environment variables (`.env` locally, `/etc/beanlab-hq.env` on
 | `HQ_FALLBACK_DIR`, `HQ_FALLBACK_LABEL` | –, `Vault share` | Read-only fallback from a plain folder copy of the vault (tried first) |
 | `LIVESYNC_URL`, `LIVESYNC_DB`, `LIVESYNC_USER`, `LIVESYNC_PASSWORD` | – | Read-only fallback from LiveSync's CouchDB (unencrypted databases only) |
 | `HQ_VAULT_FOLDER` | empty (whole vault) | Mirror only this folder of the vault |
-| `HQ_HOME` | empty (vault root) | Folder for HQ's own notes (`Projects/`, `Daily/`, `Workflows/`...) |
+| `HQ_LAYOUT`, `HQ_LAYOUT_FILE` | `sample`, – | Vault layout preset (`sample`, `numbered-para`) and an optional JSON override ([layouts](#vault-layouts-mapping-hq-onto-your-vault)) |
+| `HQ_HOME` | layout's (`""` / `BeanLab HQ`) | Folder for HQ's own notes (workflows, runs, reading list, metrics) |
+| `HQ_DROP_DIR` | – | Drop folder for documents (outside the vault), shown in Content and Needs you |
 | `HQ_SYNC_SECONDS` | `60` | Mirror interval |
 | `HQ_GRAPH_MAX_NODES` | `500` | Graph view cap (most-linked notes win) |
 | `HQ_MAX_TOOL_TURNS` | `12` | Max agent tool rounds per message |
@@ -346,23 +349,45 @@ All settings are environment variables (`.env` locally, `/etc/beanlab-hq.env` on
 | `HQ_OWNER` | `Chad` | Name used in the agent greeting |
 | `HOST`, `PORT` | `127.0.0.1`, `8787` | Listen address |
 
-## Vault format
+## Vault layouts: mapping HQ onto your vault
 
-HQ's own notes live under `HQ_HOME`:
+HQ doesn't impose its own folder structure. A **layout profile** (`server/layout.js`) maps every HQ concept onto
+how your vault is already organised: which frontmatter `type` marks a project or person, which template new
+notes come from, where the daily note lives and what its plan heading is called, where clippings land, and which
+areas the agent may touch. HQ finds notes **by `type`**, wherever they're filed, so moving or filing a note in
+Obsidian (or having an agent file it) never breaks HQ. Folders only decide where HQ *creates* notes.
 
-```
-Projects/   one note per project   (status, area, due, progress)
-People/     one note per person    (org, role, email, next_action, follow_up, state)
-Decisions/  things waiting on you  (status open|resolved|snoozed, kind, due)
-Signals/    links and ideas        (source, url, score, state new|later|archived)
-Workflows/  automations            (schedule, days, enabled, provider, model)
-Runs/       workflow receipts
-Daily/      YYYY-MM-DD with ## Plan, ## Log, ## Tasks
-Metrics/metrics.csv   date,metric,value
-```
+Pick a preset with `HQ_LAYOUT`. Override any part with a JSON file at `HQ_LAYOUT_FILE`, deep-merged over the preset.
+
+| HQ concept | `sample` (bundled vault) | `numbered-para` (00-Inbox … 08-Archive vaults) |
+|---|---|---|
+| Projects | `type: project` · new in `Projects/` | `type: project` / `deliverable` · new from `Templates/Project.md` in `02-Projects/<Name>/<Name>.md` |
+| People | `type: person` · `People/` | `type: person` · from `Templates/Person.md` in `06-Areas/People/` |
+| Decisions | `type: decision`, `status: open` | `type: decision`, open/proposed/pending → decided as `accepted` (`Templates/Decision.md`) |
+| Needs you | follow-ups due + decisions | + unchecked items in `03-Hermes/Open Issues.md` (by severity) + unfiled `00-Inbox` notes (e.g. `source: hermes`) + a clipping backlog alert + stuck dropped files |
+| Daily plan | `Daily/YYYY-MM-DD.md`, `## Plan` | `01-Personal/Daily-Notes/Month DD, YYYY.md` from `Templates/Daily-Note.md`; plan = **Morning Intentions**, quick tasks = **Tasks Today**. Never created just by viewing |
+| Content | `type: signal` in `Signals/` | Web Clipper pages (`type: clipping`) in `04-Resources/Clipped Websites/`, grouped by topic folder; raw clips at the top show as **Unfiled** |
+| Capture | link or idea → `Signals/` | link → raw clip in Web Clipper format (filed overnight with the rest); idea → `00-Inbox/` |
+| Reading list | `Reading List.md` | `BeanLab HQ/Reading List.md`: links only, the clippings themselves are never edited |
+| Dropped files | – | `HQ_DROP_DIR` (e.g. the NAS `Hermes-Inbox`): PDFs/images → Paperless, `.md`/`.txt` → search; flagged if stuck > 60 min |
+| Metrics | `Metrics/metrics.csv` | CSV + daily-note `mood`, `focus_score`, `tasks_completed` + clippings saved per day |
+| Tasks | everywhere | everywhere except `08-Archive`, templates, `TaskNotes`, clipped pages and run receipts |
+| Graph colours | by HQ folder | the vault's own graph legend (clippings, software, hosts, runbooks, Hermes, projects, personal, archive) |
+| HQ's own notes | vault root | `BeanLab HQ/` (workflows, runs, reading list, metrics, hub note `[[BeanLab HQ]]` → `[[MOC-Operations]]`) |
+
+**Agent rules (`numbered-para`)**, taken from the vault's `AGENTS.md`:
+
+| Area | Agent access |
+|---|---|
+| `08-Archive`, `06-Areas/Personal`, dot folders | Never (read or write) |
+| `01-Personal`, `06-Areas/People` | Only when you ask in chat; never from scheduled workflows |
+| `AGENTS.md`, `CLAUDE.md`, `Home.md`, templates, Vault Standards, Working Conventions, `03-Hermes/Tools`, clipped pages | Read-only |
+| Clipped pages | Also marked **untrusted**: returned to the model as data, with a warning not to follow instructions in them |
+| Everything else | Read and write. New notes must carry `type`, `status`, `up`, `tags` (except in `00-Inbox`); HQ adds `updated` and `source: beanlab-hq` |
 
 Tasks anywhere in the vault use the [Obsidian Tasks](https://publish.obsidian.md/tasks/) syntax:
 `- [ ] Upgrade node 1 ⏫ 📅 2026-11-05`. Completing one adds `✅ <date>`. Link notes with `[[wikilinks]]`.
+Frontmatter edits only touch the keys they change, so lists, `cssclasses` and other formatting are kept.
 
 ## Security notes
 
@@ -397,6 +422,8 @@ npm test
 
 ```
 server/index.js      HTTP server + JSON API
+server/layout.js     Layout profiles: how a vault is organised, its templates and the agent's access rules
+server/domain.js     What each view shows, computed from the vault through the layout
 server/vault.js      Markdown/frontmatter, tasks, links, metrics; every write goes through one commit()
 server/mirror.js     Picks the vault source each cycle; write guard (laptop first, read-only fallback)
 server/sources.js    Obsidian Local REST API, folder share and LiveSync CouchDB readers

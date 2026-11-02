@@ -10,7 +10,12 @@ See README.md for features, data flow, networking and setup; ROADMAP.md for what
 - Every file path that comes from a request or from the model goes through `Vault.resolve()`.
 - Every vault write goes through `Vault.commit()` so the mirror guard (`server/mirror.js`) can send it to the
   laptop first or refuse it while read-only. Never write vault files with `fs` directly. HQ never writes to CouchDB.
-- HQ reads the whole vault; its own folders come from `FOLDERS` (prefixed by `HQ_HOME`). Don't hard-code `Projects/` etc.
+- HQ reads the whole vault. Vault-specific knowledge (types, templates, daily-note name and headings, clipping
+  folder, inbox, issues file, agent access rules) lives in the layout profile (`server/layout.js`), never in
+  views or domain code. Find notes by frontmatter `type`, not folder; folders are only for creating notes.
+- Views get their data from `server/domain.js`. Viewing must never write to the vault (no auto-created notes).
+- Agent tools go through `agentAccess()`; clipped pages are untrusted data. Keep the `numbered-para` rules in step
+  with the real vault's `AGENTS.md` when it changes.
 - Providers live in `server/providers.js`: Claude through the SDK; Nous, llama.cpp and Hermes Agent through the
   fetch-based OpenAI-compatible client. Each keeps its own native, append-only history; for Claude, push
   `response.content` back unchanged (thinking blocks included).

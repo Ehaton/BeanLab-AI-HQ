@@ -2,20 +2,22 @@
 // Frontmatter is a small YAML subset (scalars, inline [lists], quoted strings).
 import fs from "node:fs/promises";
 import path from "node:path";
+import { loadLayout, under, dailyPath, renderTemplate } from "./layout.js";
 
-// HQ's own structured notes live under HQ_HOME (e.g. "BeanLab HQ"); everything else in the vault is
-// still read, searched, linked and available to the agent. Empty HQ_HOME = these folders at the root.
-export const HQ_HOME = String(process.env.HQ_HOME || "").replace(/^\/+|\/+$/g, "");
-const home = (name) => (HQ_HOME ? `${HQ_HOME}/${name}` : name);
+// How this vault is organised (see layout.js). HQ's own notes live under LAYOUT.home ("BeanLab HQ");
+// everything else in the vault is still read, searched, linked and available to the agent.
+export const LAYOUT = loadLayout();
+export const HQ_HOME = LAYOUT.home;
+const dirOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 export const FOLDERS = {
-  projects: home("Projects"),
-  people: home("People"),
-  decisions: home("Decisions"),
-  signals: home("Signals"),
-  workflows: home("Workflows"),
-  runs: home("Runs"),
-  daily: home("Daily"),
-  metrics: home("Metrics"),
+  projects: dirOf(LAYOUT.projects.create.replace("{name}/{name}", "{name}")),
+  people: dirOf(LAYOUT.people.create),
+  decisions: dirOf(LAYOUT.decisions.create),
+  signals: LAYOUT.clippings.folder,
+  workflows: LAYOUT.workflows,
+  runs: LAYOUT.runs,
+  daily: LAYOUT.daily.folder,
+  metrics: dirOf(LAYOUT.metricsCsv),
 };
 
 export class Vault {
@@ -86,13 +88,47 @@ export class Vault {
     return this.rel(abs);
   }
 
+  /** Change only the given frontmatter keys, leaving every other line (formatting, lists, comments) untouched. */
   async updateData(rel, patch) {
     await this.guard?.prepare(this.rel(this.resolve(rel)));
     const note = await this.read(rel);
+    await this.write(rel, patchFrontmatter(note.raw, patch));
     const data = { ...note.data, ...patch };
     for (const [k, v] of Object.entries(patch)) if (v === null) delete data[k];
-    await this.writeNote(rel, data, note.body);
     return { ...note, data };
+  }
+
+  /** Insert a line at the end of the section under a heading containing `heading` (created if missing). */
+  async insertUnderHeading(rel, heading, line) {
+    const abs = this.resolve(rel);
+    await this.guard?.prepare(this.rel(abs));
+    const lines = (await fs.readFile(abs, "utf8")).split("\n");
+    const want = String(heading).toLowerCase();
+    let start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.toLowerCase().includes(want));
+    if (start < 0) { lines.push("", `## ${heading}`); start = lines.length - 1; }
+    const level = (/^(#+)/.exec(lines[start]) || ["", "##"])[1].length;
+    let end = start + 1;
+    while (end < lines.length && !(new RegExp(`^#{1,${level}}\\s`).test(lines[end]))) end++;
+    // Drop empty "- [ ]" placeholder lines left by templates, then insert after the last non-blank line.
+    for (let i = end - 1; i > start; i--) if (/^\s*[-*] \[ \]\s*$/.test(lines[i])) { lines.splice(i, 1); end--; }
+    let at = end;
+    while (at > start + 1 && lines[at - 1].trim() === "") at--;
+    lines.splice(at, 0, line);
+    await this.commit(abs, lines.join("\n"));
+  }
+
+  /** Path of the daily note for an ISO date, creating it from the vault's template when missing. */
+  async ensureDaily(isoDay) {
+    const rel = dailyPath(LAYOUT, isoDay);
+    if (await this.exists(rel)) return rel;
+    const [y, m, d] = isoDay.split("-").map(Number);
+    const date = new Date(y, m - 1, d, 9, 0);
+    let text = null;
+    if (LAYOUT.daily.template) {
+      try { text = renderTemplate(await fs.readFile(this.resolve(LAYOUT.daily.template), "utf8"), { date, title: path.basename(rel, ".md") }); } catch { /* no template */ }
+    }
+    await this.write(rel, text ?? dailyTemplate(isoDay, LAYOUT.daily));
+    return rel;
   }
 
   async listFiles(dir = "") {
@@ -145,7 +181,7 @@ export class Vault {
     const notes = await this.listNotes("");
     const tasks = [];
     for (const n of notes) {
-      if (n.path.startsWith(FOLDERS.runs + "/")) continue;
+      if (under(n.path, LAYOUT.tasks.exclude)) continue; // archive, templates, clipped pages, run receipts
       n.raw.split("\n").forEach((line, i) => {
         const t = parseTaskLine(line);
         if (!t) return;
@@ -172,8 +208,24 @@ export class Vault {
     return parseTaskLine(lines[lineNo - 1]);
   }
 
-  async addTask(text, { file, due, priority } = {}) {
-    const target = file || `${FOLDERS.daily}/${isoDate(new Date())}.md`;
+  async addTask(text, { file, due, priority, heading } = {}) {
+    if (!file) {
+      // Default: today's daily note, under its tasks heading.
+      const daily = await this.ensureDaily(isoDate(new Date()));
+      let line = `- [ ] ${text.trim()}`;
+      if (priority === "high") line += " ⏫";
+      if (due) line += ` 📅 ${due}`;
+      await this.insertUnderHeading(daily, heading || LAYOUT.daily.tasksHeading, line);
+      return { file: daily, line };
+    }
+    if (heading) {
+      let line = `- [ ] ${text.trim()}`;
+      if (priority === "high") line += " ⏫";
+      if (due) line += ` 📅 ${due}`;
+      await this.insertUnderHeading(file, heading, line);
+      return { file: this.rel(this.resolve(file)), line };
+    }
+    const target = file;
     let line = `- [ ] ${text.trim()}`;
     if (priority === "high") line += " ⏫";
     if (due) line += ` 📅 ${due}`;
@@ -188,10 +240,8 @@ export class Vault {
   async graph() {
     const notes = await this.listNotes("");
     const byName = new Map(notes.map((n) => [n.name.toLowerCase(), n]));
-    const groupOf = (p) => {
-      const inner = HQ_HOME && p.startsWith(HQ_HOME + "/") ? p.slice(HQ_HOME.length + 1) : p;
-      return inner.includes("/") ? inner.split("/")[0] : "Notes";
-    };
+    // Colour groups follow the layout (for numbered PARA: the vault's own graph legend).
+    const groupOf = (p) => LAYOUT.graph.find((g) => under(p, [g.prefix]))?.label || "Notes";
     const nodes = notes.map((n) => ({ id: n.path, name: n.name, group: groupOf(n.path) }));
     const links = [];
     for (const n of notes) {
@@ -205,13 +255,13 @@ export class Vault {
     const deg = new Map();
     for (const l of links) { deg.set(l.source, (deg.get(l.source) || 0) + 1); deg.set(l.target, (deg.get(l.target) || 0) + 1); }
     const keep = new Set([...nodes].sort((a, b) => (deg.get(b.id) || 0) - (deg.get(a.id) || 0)).slice(0, MAX).map((n) => n.id));
-    return { nodes: nodes.filter((n) => keep.has(n.id)), links: links.filter((l) => keep.has(l.source) && keep.has(l.target)), total: nodes.length };
+    return { nodes: nodes.filter((n) => keep.has(n.id)), links: links.filter((l) => keep.has(l.source) && keep.has(l.target)), total: nodes.length, groups: graphGroups() };
   }
 
   // ---- Metrics: Metrics/metrics.csv with date,metric,value ----
   async metrics() {
     let raw = "";
-    try { raw = await fs.readFile(this.resolve(`${FOLDERS.metrics}/metrics.csv`), "utf8"); } catch { return {}; }
+    try { raw = await fs.readFile(this.resolve(LAYOUT.metricsCsv), "utf8"); } catch { return {}; }
     const series = {};
     for (const line of raw.split("\n").slice(1)) {
       const [date, metric, value] = line.split(",").map((s) => s && s.trim());
@@ -224,7 +274,7 @@ export class Vault {
 
   async recordMetric(metric, value, date = isoDate(new Date())) {
     if (!/^[\w .-]+$/.test(metric)) throw new Error("metric names may only use letters, numbers, space, dot, dash, underscore");
-    const rel = `${FOLDERS.metrics}/metrics.csv`;
+    const rel = LAYOUT.metricsCsv;
     if (!(await this.exists(rel))) await this.write(rel, "date,metric,value\n");
     await this.append(rel, `${date},${metric},${Number(value)}`);
   }
@@ -237,8 +287,39 @@ export function isoDate(d) {
   return z.toISOString().slice(0, 10);
 }
 
-export function dailyTemplate(date) {
-  return `---\ntype: daily\ndate: ${date}\n---\n# ${date}\n\n## Plan\n\n## Log\n\n## Tasks\n`;
+function graphGroups() {
+  const seen = new Map();
+  for (const g of LAYOUT.graph) if (!seen.has(g.label)) seen.set(g.label, g.color);
+  return Object.fromEntries([...seen, ["Notes", "#c9a5f7"]]);
+}
+
+/** Replace, add or (with null) remove frontmatter keys without reformatting the rest of the block. */
+export function patchFrontmatter(raw, patch) {
+  const fmt = (v) => {
+    if (Array.isArray(v)) return `[${v.join(", ")}]`;
+    if (typeof v === "string" && (/^[\s]|[\s]$|[:#\[\]{},"']/.test(v) || v === "" || /^(true|false|null|-?\d+(\.\d+)?)$/.test(v))) return JSON.stringify(v);
+    return String(v);
+  };
+  let fm = [], body = raw, hasFm = raw.startsWith("---");
+  if (hasFm) {
+    const end = raw.indexOf("\n---", 3);
+    fm = raw.slice(raw.indexOf("\n") + 1, end).split("\n");
+    body = raw.slice(end + 4).replace(/^\r?\n/, "");
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    const i = fm.findIndex((l) => new RegExp(`^${key}:`).test(l));
+    let j = i + 1;
+    if (i >= 0) while (j < fm.length && /^\s+(-|\S)/.test(fm[j]) && !/^[\w-]+:/.test(fm[j])) j++; // its block-list lines
+    if (value === null || value === undefined) { if (i >= 0) fm.splice(i, j - i); continue; }
+    const line = `${key}: ${fmt(value)}`;
+    if (i >= 0) fm.splice(i, j - i, line);
+    else fm.push(line);
+  }
+  return `---\n${fm.join("\n")}\n---\n${body}`;
+}
+
+export function dailyTemplate(date, daily = { planHeading: "Plan", tasksHeading: "Tasks" }) {
+  return `---\ntype: daily\ndate: ${date}\n---\n# ${date}\n\n## ${daily.planHeading}\n\n## Log\n\n## ${daily.tasksHeading}\n`;
 }
 
 export function parseTaskLine(line) {
