@@ -184,3 +184,51 @@ export class LiveSyncSource {
     return { seq: data.last_seq, files };
   }
 }
+
+/**
+ * A plain folder holding a copy of the vault, e.g. an SMB/NFS share bind-mounted read-only into the
+ * container. Works regardless of LiveSync encryption because it reads the files Obsidian wrote.
+ */
+export class FolderSource {
+  constructor({ dir, folder = "", label = "Vault share" }) {
+    this.id = "folder";
+    this.label = label;
+    this.writable = false;
+    this.dir = String(dir).replace(/\/+$/, "");
+    this.folder = folder.replace(/^\/+|\/+$/g, "");
+  }
+
+  get root() {
+    return this.folder ? `${this.dir}/${this.folder}` : this.dir;
+  }
+
+  async health() {
+    const { readdir } = await import("node:fs/promises");
+    const entries = await readdir(this.root).catch((e) => { throw new SourceError(`vault share not readable: ${e.code || e.message}`); });
+    // An unmounted mount point is an empty directory; don't mistake it for an empty vault.
+    if (!entries.some((n) => !n.startsWith("."))) throw new SourceError("vault share is empty (not mounted?)");
+    return { ok: true };
+  }
+
+  async list() {
+    const { readdir, stat } = await import("node:fs/promises");
+    const out = new Map();
+    const walk = async (d, rel) => {
+      for (const e of await readdir(d, { withFileTypes: true })) {
+        if (e.name.startsWith(".")) continue;
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) await walk(`${d}/${e.name}`, r);
+        else if (WANT.test(e.name)) { const s = await stat(`${d}/${e.name}`); out.set(r, { mtime: s.mtimeMs, size: s.size }); }
+      }
+    };
+    await walk(this.root, "");
+    return out;
+  }
+
+  async read(rel) {
+    const { readFile, stat } = await import("node:fs/promises");
+    const abs = `${this.root}/${rel}`;
+    if (rel.split("/").some((s) => s === ".." || s.startsWith("."))) return null;
+    try { return { content: await readFile(abs, "utf8"), mtime: (await stat(abs)).mtimeMs }; } catch { return null; }
+  }
+}

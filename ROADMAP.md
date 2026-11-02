@@ -9,17 +9,18 @@ reading the whole vault (`HQ_VAULT_FOLDER` empty) with HQ's own notes under `HQ_
 
 - [ ] Paste the tailnet policy change (beanlab-ops, branch `claude/amazing-faraday-wmsu6v`) into the Tailscale admin console:
       LXC 102 → laptop `:27124`, llama `:443`, hermes-gateway `:8642`
-- [ ] Add `OBSIDIAN_API_KEY` to `/etc/beanlab-hq.env`
-- [ ] Run `deploy/livesync-reader.sh` on 102 (creates `hq-reader`, fills `LIVESYNC_*`)
-- [ ] Confirm whether LiveSync end-to-end encryption is on (if so, see "E2EE support" below)
-- [ ] Add `LLAMACPP_API_KEY` and `HERMES_AGENT_KEY` (and `ANTHROPIC_API_KEY` / `NOUS_API_KEY` if wanted)
+- [x] Add `OBSIDIAN_API_KEY`, `LLAMACPP_API_KEY`, `HERMES_AGENT_KEY` (`HERMES_AGENT_MODEL=muninn_research`) to `/etc/beanlab-hq.env`
+- [x] Check LiveSync: **end-to-end encryption is on** (v2, path obfuscation) and its connection settings are encrypted, so the CouchDB fallback can't be used as-is
+- [ ] Bind-mount the vault share into 102 read-only (`pct set 102 -mp1 /mnt/hermes-obsidian-vault,mp=/mnt/obsidian-vault,ro=1,backup=0`), give `hq` read access, and set `HQ_FALLBACK_DIR`
+- [ ] Rotate the Nous, Hermes and Obsidian API keys that were pasted into a chat session
+- [ ] Add `ANTHROPIC_API_KEY` / `NOUS_API_KEY` if wanted
 - [ ] `systemctl restart beanlab-hq`; check that the pill says **Live vault** and the agent answers with llama.cpp
 - [ ] First live test of Claude and Nous Portal (only tested against mocks so far); confirm Nous model IDs from `/v1/models`
 - [ ] Decide on `HQ_TOKEN` (optional extra secret on top of the tailnet ACL)
 
 ## Next
 
-- [ ] **E2EE support for the LiveSync fallback**: decrypt chunks with the vault passphrase (`LIVESYNC_PASSPHRASE`)
+- [ ] **E2EE support for the LiveSync fallback**: decrypt v2 chunks and obfuscated paths with the vault passphrase (`LIVESYNC_PASSPHRASE`); only needed if the vault share isn't available
 - [ ] **HQ as an MCP server** so Hermes Agent (and other agents) can use HQ's vault tools directly instead of a snapshot
 - [ ] **Homelab metrics collector** workflow: TrueNAS pool usage, Proxmox node load, Uptime/blackbox status, Gitea activity into `Metrics/metrics.csv`
 - [ ] **Calendar** in Today's "Coming up" (Google Calendar or CalDAV, read-only)
@@ -46,7 +47,7 @@ reading the whole vault (`HQ_VAULT_FOLDER` empty) with HQ's own notes under `HQ_
 - [x] Agent tool loop over the vault with path confinement and input validation
 - [x] Providers: Claude (Anthropic SDK), Nous Portal, llama.cpp, Hermes Agent (OpenAI-compatible); per-workflow provider
 - [x] Scheduled workflows with run receipts
-- [x] Vault mirror: Obsidian Local REST API (live, write-through) with LiveSync CouchDB fallback (read-only)
+- [x] Vault mirror: Obsidian Local REST API (live, write-through) with read-only fallbacks: vault share folder, then LiveSync CouchDB
 - [x] Whole-vault reading, with HQ's own folders under `HQ_HOME`
 - [x] Tailnet-only HTTPS deployment: LXC installer, hardened systemd unit, `tailscale serve`
-- [x] Test suite (22 tests)
+- [x] Test suite (23 tests)

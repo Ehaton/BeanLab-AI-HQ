@@ -239,7 +239,7 @@ test("switching provider starts a fresh conversation", async () => {
 
 // ---- Vault sources: Obsidian REST API (live) with LiveSync CouchDB fallback ----
 import { VaultMirror, ReadOnlyError } from "../server/mirror.js";
-import { ObsidianRestSource, LiveSyncSource, EncryptedVaultError } from "../server/sources.js";
+import { ObsidianRestSource, LiveSyncSource, EncryptedVaultError, FolderSource } from "../server/sources.js";
 
 // Minimal Obsidian Local REST API: GET /, GET /vault/<dir>/, GET|PUT /vault/<file>
 function fakeObsidian(files) {
@@ -389,4 +389,34 @@ test("HQ_HOME puts HQ's folders under one prefix", async () => {
   const f = JSON.parse(out);
   assert.equal(f.daily, "BeanLab HQ/Daily");
   assert.equal(f.projects, "BeanLab HQ/Projects");
+});
+
+test("folder share fallback: used before LiveSync, read-only, unmounted share is skipped", async () => {
+  const { dir, obs, couch, mirror: _m } = await mirrorSetup();
+  const share = await fs.mkdtemp(path.join(os.tmpdir(), "hq-share-"));
+  await fs.mkdir(path.join(share, "06-Areas"), { recursive: true });
+  await fs.writeFile(path.join(share, "06-Areas", "Router.md"), "# Router\n\n- [ ] Update firmware\n");
+  await fs.mkdir(path.join(share, ".obsidian"));
+  await fs.writeFile(path.join(share, ".obsidian", "app.json"), "{}");
+  const mk = (shareDir) => new VaultMirror({
+    dir,
+    primary: _m.primary,
+    fallbacks: [new FolderSource({ dir: shareDir, label: "Vault share (SMB)" }), _m.fallback],
+    log: () => {},
+  });
+  obs.state.up = false;
+  const m = mk(share);
+  const vault = new Vault(dir, { guard: m });
+  const s = await m.sync();
+  assert.equal(s.mode, "fallback");
+  assert.equal(s.source, "Vault share (SMB)");
+  assert.deepEqual(await vault.listFiles(), ["06-Areas/Router.md"]); // only what the share has; no .obsidian
+  await assert.rejects(vault.write("x.md", "y"), ReadOnlyError);
+  // An empty mount point (share not mounted) is skipped in favour of LiveSync.
+  const empty = await fs.mkdtemp(path.join(os.tmpdir(), "hq-empty-"));
+  const s2 = await mk(empty).sync();
+  assert.equal(s2.mode, "fallback");
+  assert.match(s2.source, /LiveSync/);
+  assert.match(s2.lastError, /empty \(not mounted\?\)/);
+  couch.state.up = false;
 });

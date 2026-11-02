@@ -8,7 +8,7 @@ import { Vault, FOLDERS, isoDate, dailyTemplate, parseTaskLine } from "./vault.j
 import { Agent } from "./agent.js";
 import { Scheduler } from "./scheduler.js";
 import { VaultMirror, ReadOnlyError } from "./mirror.js";
-import { ObsidianRestSource, LiveSyncSource } from "./sources.js";
+import { ObsidianRestSource, LiveSyncSource, FolderSource } from "./sources.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(here, "../web");
@@ -26,9 +26,13 @@ const mirror = new VaultMirror({
   primary: env.OBSIDIAN_API_URL && env.OBSIDIAN_API_KEY
     ? new ObsidianRestSource({ baseURL: env.OBSIDIAN_API_URL, apiKey: env.OBSIDIAN_API_KEY, folder: env.HQ_VAULT_FOLDER || "" })
     : null,
-  fallback: env.LIVESYNC_URL && env.LIVESYNC_DB && env.LIVESYNC_USER
-    ? new LiveSyncSource({ url: env.LIVESYNC_URL, db: env.LIVESYNC_DB, user: env.LIVESYNC_USER, password: env.LIVESYNC_PASSWORD || "", folder: env.HQ_VAULT_FOLDER || "" })
-    : null,
+  // Read-only fallbacks, tried in order: a plain copy of the vault (e.g. an SMB share), then LiveSync.
+  fallbacks: [
+    env.HQ_FALLBACK_DIR ? new FolderSource({ dir: env.HQ_FALLBACK_DIR, folder: env.HQ_VAULT_FOLDER || "", label: env.HQ_FALLBACK_LABEL || "Vault share" }) : null,
+    env.LIVESYNC_URL && env.LIVESYNC_DB && env.LIVESYNC_USER
+      ? new LiveSyncSource({ url: env.LIVESYNC_URL, db: env.LIVESYNC_DB, user: env.LIVESYNC_USER, password: env.LIVESYNC_PASSWORD || "", folder: env.HQ_VAULT_FOLDER || "" })
+      : null,
+  ].filter(Boolean),
 });
 const vault = new Vault(VAULT_DIR, { guard: mirror.enabled ? mirror : null });
 const agent = new Agent(vault);
@@ -327,6 +331,6 @@ const server = http.createServer(async (req, res) => {
 await mirror.load();
 server.listen(PORT, HOST, () => {
   mirror.start();
-  console.log(`BeanLab HQ on http://${HOST}:${PORT}  vault=${vault.root}  providers=${agent.enabled ? agent.describe().map((p) => `${p.id}${p.default ? "*" : ""}:${p.model || "auto"}`).join(",") : "none (agent offline)"}  auth=${TOKEN ? "token" : "none"}  vault-source=${mirror.enabled ? [mirror.primary?.id, mirror.fallback?.id].filter(Boolean).join("->") : "local folder"}`);
+  console.log(`BeanLab HQ on http://${HOST}:${PORT}  vault=${vault.root}  providers=${agent.enabled ? agent.describe().map((p) => `${p.id}${p.default ? "*" : ""}:${p.model || "auto"}`).join(",") : "none (agent offline)"}  auth=${TOKEN ? "token" : "none"}  vault-source=${mirror.enabled ? [mirror.primary?.id, ...mirror.fallbacks.map((f) => f.id)].filter(Boolean).join("->") : "local folder"}`);
   scheduler.start();
 });

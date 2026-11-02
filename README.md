@@ -29,9 +29,9 @@ same projects, tasks and notes HQ shows.
 | Dashboard (10 views, keyboard-driven, light/dark, phone layout) | Working |
 | Agent with Claude, Nous Portal, llama.cpp and Hermes Agent | Working. llama.cpp and Hermes Agent tested live; Claude and Nous Portal tested against mocks only |
 | Scheduled workflows with run receipts | Working |
-| Vault mirroring: Obsidian Local REST API (live) with LiveSync CouchDB fallback | Working against mocks; waiting on API keys for the real vault |
+| Vault mirroring: Obsidian Local REST API (live), with read-only fallbacks to a vault share (SMB/NFS folder) or LiveSync CouchDB | Working against mocks. On BeanLab the keys are set; waiting on the tailnet grant and the share mount |
 | Deployment | Installed on the LiveSync LXC as a systemd service, HTTPS on `:8443` via `tailscale serve`. Needs the tailnet policy grant and keys (see [ROADMAP](ROADMAP.md)) |
-| Tests | 22 `node:test` cases, all passing |
+| Tests | 23 `node:test` cases, all passing |
 
 See [ROADMAP.md](ROADMAP.md) for what's next.
 
@@ -123,7 +123,8 @@ flowchart LR
   end
   subgraph Sources["Vault sources"]
     O["Obsidian Local REST API<br/>(laptop, live)"]
-    C["LiveSync CouchDB<br/>(latest synced copy)"]
+    F["Vault share<br/>(SMB folder, read-only)"]
+    C["LiveSync CouchDB<br/>(unencrypted DBs only)"]
   end
   subgraph Models["Model providers"]
     P1["Claude"]
@@ -137,7 +138,8 @@ flowchart LR
   S --> A
   V <--> M
   M -- "read + write (live)" --> O
-  M -. "read-only fallback" .-> C
+  M -. "fallback 1 (read-only)" .-> F
+  M -. "fallback 2 (read-only)" .-> C
   A --> P1 & P2 & P3 & P4
 ```
 
@@ -147,7 +149,7 @@ chooses a source:
 | Mode | When | Reads | Writes |
 |---|---|---|---|
 | Live vault | The laptop's Obsidian Local REST API answers | Live vault | Allowed. Sent to the laptop first, then mirrored |
-| LiveSync copy | Laptop unreachable, CouchDB answers | Latest synced state, including phone edits | Paused (HTTP 423), workflows skipped |
+| Read-only copy | Laptop unreachable; the vault share (`HQ_FALLBACK_DIR`) or LiveSync answers, tried in that order | That copy of the vault | Paused (HTTP 423), workflows skipped |
 | Offline copy | Neither answers | Last mirrored copy | Paused |
 | Local folder | No sources configured | `HQ_VAULT` itself | Allowed |
 
@@ -179,9 +181,15 @@ sequenceDiagram
 Re-reading before every change means an edit you just made in Obsidian isn't overwritten. HQ never writes
 to CouchDB: LiveSync picks up HQ's edits from the laptop as usual.
 
+**Vault share fallback.** `HQ_FALLBACK_DIR` points at a plain copy of the vault, for example an SMB share
+mounted on the Proxmox host and bind-mounted read-only into the container. It works whatever LiveSync's
+encryption settings are, because it reads the files Obsidian wrote. An empty directory (share not mounted)
+counts as unavailable, not as an empty vault.
+
 **LiveSync decoding.** HQ follows CouchDB's `_changes` feed incrementally. It rebuilds each note from its
 chunk documents (`plain` chunks are text, `newnote` chunks are base64) and skips hidden-file and plugin
-data. Databases with end-to-end encryption are detected and reported, not decoded.
+data. Databases with end-to-end encryption (LiveSync's default for many setups) are detected and reported,
+not decoded; use the vault share fallback instead.
 
 ## Networking
 
@@ -260,13 +268,20 @@ Open http://localhost:8787. With no vault source configured, HQ uses `vault/` (s
 1. In Obsidian, install the community plugin **Local REST API**, enable HTTPS, and copy the API key.
    Publish it to the tailnet (for example `tailscale serve --https=27124 http://127.0.0.1:27123`, or use the
    plugin's own HTTPS port). Then set `OBSIDIAN_API_URL` and `OBSIDIAN_API_KEY`.
-2. Optional fallback: if you use Self-hosted LiveSync, create a CouchDB login for HQ on the CouchDB host:
+2. Optional fallback, a vault share: if a plain copy of the vault exists on a share, mount it read-only and
+   set `HQ_FALLBACK_DIR`. On Proxmox, mount the share on the host and bind-mount it into the LXC:
+   ```bash
+   pct set <id> -mp1 /mnt/<host-share>,mp=/mnt/obsidian-vault,ro=1,backup=0
+   ```
+   For an unprivileged LXC, give the `hq` user read access to the share's uid/gid inside the container
+   (for example, add `hq` to the group that owns the files).
+3. Optional fallback, LiveSync (unencrypted databases only): create a CouchDB login for HQ on the CouchDB host:
    ```bash
    bash /opt/beanlab-hq/deploy/livesync-reader.sh
    ```
    It asks for the CouchDB admin login (not stored), lets you pick the vault database, creates `hq-reader`,
    and writes the `LIVESYNC_*` settings.
-3. Set `HQ_HOME` (for example `BeanLab HQ`) so HQ's own folders don't mix with your notes. Leave
+4. Set `HQ_HOME` (for example `BeanLab HQ`) so HQ's own folders don't mix with your notes. Leave
    `HQ_VAULT_FOLDER` empty so HQ reads the whole vault.
 
 ### 3. Deploy on a Proxmox LXC with Tailscale
@@ -320,7 +335,8 @@ All settings are environment variables (`.env` locally, `/etc/beanlab-hq.env` on
 | `HERMES_AGENT_BASE_URL`, `HERMES_AGENT_KEY`, `HERMES_AGENT_MODEL`, `HERMES_AGENT_TOOLS` | –, –, `hermes-agent`, `false` | Hermes Agent API server |
 | `HQ_VAULT` | `./vault` | Vault folder (or mirror location when sources are set) |
 | `OBSIDIAN_API_URL`, `OBSIDIAN_API_KEY` | – | Live vault through the Local REST API |
-| `LIVESYNC_URL`, `LIVESYNC_DB`, `LIVESYNC_USER`, `LIVESYNC_PASSWORD` | – | Read-only fallback from LiveSync's CouchDB |
+| `HQ_FALLBACK_DIR`, `HQ_FALLBACK_LABEL` | –, `Vault share` | Read-only fallback from a plain folder copy of the vault (tried first) |
+| `LIVESYNC_URL`, `LIVESYNC_DB`, `LIVESYNC_USER`, `LIVESYNC_PASSWORD` | – | Read-only fallback from LiveSync's CouchDB (unencrypted databases only) |
 | `HQ_VAULT_FOLDER` | empty (whole vault) | Mirror only this folder of the vault |
 | `HQ_HOME` | empty (vault root) | Folder for HQ's own notes (`Projects/`, `Daily/`, `Workflows/`...) |
 | `HQ_SYNC_SECONDS` | `60` | Mirror interval |
@@ -366,8 +382,9 @@ Tasks anywhere in the vault use the [Obsidian Tasks](https://publish.obsidian.md
 | Symptom | Check |
 |---|---|
 | Pill says **Offline copy** | `journalctl -u beanlab-hq -n 50`. Usually the laptop is asleep, the tailnet grant is missing, or a key is wrong |
-| Pill says **LiveSync copy**, but the laptop is on | Obsidian must be running with the Local REST API plugin enabled; test with `curl -H "Authorization: Bearer $KEY" $OBSIDIAN_API_URL/` |
-| "end-to-end encryption" error | LiveSync E2EE is on; HQ can't read that database (see roadmap) |
+| Pill says **Vault share** or **LiveSync copy**, but the laptop is on | Obsidian must be running with the Local REST API plugin enabled; test with `curl -H "Authorization: Bearer $KEY" $OBSIDIAN_API_URL/` |
+| "end-to-end encryption" error | LiveSync E2EE is on; HQ can't read that database. Use `HQ_FALLBACK_DIR` (see roadmap) |
+| "vault share is empty (not mounted?)" | The bind mount or the host's SMB mount is missing; check `mount` on the host and `pct config <id>` |
 | Agent drawer says offline | No provider configured; set at least one in the env file and restart |
 | llama.cpp answers but never uses tools | Start `llama-server` with `--jinja` |
 | Hostname resolves to 127.0.1.1 on the HQ host | Normal on Proxmox LXCs; test the HTTPS URL from another device |
@@ -382,7 +399,7 @@ npm test
 server/index.js      HTTP server + JSON API
 server/vault.js      Markdown/frontmatter, tasks, links, metrics; every write goes through one commit()
 server/mirror.js     Picks the vault source each cycle; write guard (laptop first, read-only fallback)
-server/sources.js    Obsidian Local REST API and LiveSync CouchDB readers
+server/sources.js    Obsidian Local REST API, folder share and LiveSync CouchDB readers
 server/agent.js      Provider-agnostic tool loop
 server/providers.js  Claude (Anthropic SDK) and OpenAI-compatible providers
 server/scheduler.js  Workflow schedules and run receipts

@@ -11,7 +11,7 @@ import path from "node:path";
 export class ReadOnlyError extends Error {
   constructor(mode) {
     super(mode === "fallback"
-      ? "The laptop's Obsidian API isn't reachable, so HQ is showing the latest LiveSync copy read-only. Changes are paused until the laptop is back."
+      ? "The laptop's Obsidian API isn't reachable, so HQ is showing a read-only copy of the vault. Changes are paused until the laptop is back."
       : "No vault source is reachable, so HQ is showing its last copy read-only.");
     this.status = 423;
   }
@@ -20,20 +20,30 @@ export class ReadOnlyError extends Error {
 const WANT = /\.(md|csv)$/i;
 
 export class VaultMirror {
-  constructor({ dir, primary = null, fallback = null, intervalMs = 60_000, log = console.log }) {
+  /**
+   * @param {object} o
+   * @param {object|null} o.primary    writable live source (Obsidian REST API)
+   * @param {object[]} [o.fallbacks]   read-only sources tried in order (folder share, LiveSync)
+   * @param {object|null} [o.fallback] single fallback (kept for compatibility)
+   */
+  constructor({ dir, primary = null, fallback = null, fallbacks = [], intervalMs = 60_000, log = console.log }) {
     this.dir = path.resolve(dir);
     this.primary = primary;
-    this.fallback = fallback;
+    this.fallbacks = [...fallbacks, fallback].filter(Boolean);
     this.intervalMs = intervalMs;
     this.log = log;
     this.statePath = path.join(this.dir, ".hq-mirror.json");
-    this.state = { mode: primary || fallback ? "cache" : "local", source: null, lastSync: null, lastError: null, seq: "0", files: 0 };
+    this.state = { mode: primary || this.fallbacks.length ? "cache" : "local", source: null, lastSync: null, lastError: null, seq: "0", files: 0 };
     this.syncing = null;
     this.timer = null;
   }
 
+  get fallback() {
+    return this.fallbacks[0] || null;
+  }
+
   get enabled() {
-    return !!(this.primary || this.fallback);
+    return !!(this.primary || this.fallbacks.length);
   }
 
   get writable() {
@@ -42,7 +52,7 @@ export class VaultMirror {
 
   status() {
     const { mode, source, lastSync, lastError, files } = this.state;
-    return { mode, source, lastSync, lastError, files, writable: this.writable, sources: { primary: this.primary?.label || null, fallback: this.fallback?.label || null } };
+    return { mode, source, lastSync, lastError, files, writable: this.writable, sources: { primary: this.primary?.label || null, fallback: this.fallback?.label || null, fallbacks: this.fallbacks.map((f) => f.label) } };
   }
 
   async load() {
@@ -77,16 +87,16 @@ export class VaultMirror {
     if (this.primary) {
       try {
         await this.primary.health();
-        const n = await this.pullRest();
+        const n = await this.pullListing(this.primary);
         return this.done("live", this.primary.label, n);
       } catch (e) { errors.push(`${this.primary.label}: ${e.message}`); }
     }
-    if (this.fallback) {
+    for (const fb of this.fallbacks) {
       try {
-        await this.fallback.health();
-        const n = await this.pullLiveSync();
-        return this.done("fallback", this.fallback.label, n, errors.join("; ") || null);
-      } catch (e) { errors.push(`${this.fallback.label}: ${e.message}`); }
+        await fb.health();
+        const n = typeof fb.changes === "function" ? await this.pullLiveSync(fb) : await this.pullListing(fb);
+        return this.done("fallback", fb.label, n, errors.join("; ") || null);
+      } catch (e) { errors.push(`${fb.label}: ${e.message}`); }
     }
     const prev = this.state.mode;
     Object.assign(this.state, { mode: "cache", lastError: errors.join("; ") });
@@ -142,13 +152,18 @@ export class VaultMirror {
   }
 
   async pullRest() {
-    const remote = await this.primary.list();
+    return this.pullListing(this.primary);
+  }
+
+  /** Pull from any source with list() + read(): the Obsidian API or a folder share. */
+  async pullListing(src) {
+    const remote = await src.list();
     const local = await this.localFiles();
     let changed = 0;
     const queue = [...remote.entries()].filter(([rel, stat]) => !(stat && local.has(rel) && Math.abs(local.get(rel) - stat.mtime) < 1000));
-    const workers = Array.from({ length: this.primary.concurrency || 6 }, async () => {
+    const workers = Array.from({ length: src.concurrency || 6 }, async () => {
       for (let item = queue.shift(); item; item = queue.shift()) {
-        const note = await this.primary.read(item[0]);
+        const note = await src.read(item[0]);
         if (note && (await this.put(item[0], note.content, item[1]?.mtime || note.mtime))) changed++;
       }
     });
@@ -160,8 +175,8 @@ export class VaultMirror {
     return changed;
   }
 
-  async pullLiveSync() {
-    const { seq, files } = await this.fallback.changes(this.state.seq || "0");
+  async pullLiveSync(src = this.fallbacks.find((f) => typeof f.changes === "function")) {
+    const { seq, files } = await src.changes(this.state.seq || "0");
     let changed = 0;
     for (const f of files) {
       if (f.deleted) { if (await this.remove(f.rel)) changed++; }
