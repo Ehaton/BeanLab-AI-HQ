@@ -162,7 +162,16 @@ async function runTool(vault, name, input, mode = "interactive") {
       if (folder.split("/").some((seg) => seg === ".." || seg.startsWith("."))) throw new Error("folder must be inside the vault");
       if (folder) check(folder, "read", mode);
       const notes = (await vault.listNotes(folder)).filter((n) => readable(n.path, mode));
-      return notes.slice(-80).map((n) => ({ path: n.path, name: n.name, ...n.data }));
+      // Large folders: give exact totals per sub-folder so counts are right even when the list is cut short.
+      const base = folder ? folder.length + 1 : 0;
+      const subfolders = {};
+      for (const n of notes) { const rest = n.path.slice(base); if (rest.includes("/")) { const k = rest.split("/")[0]; subfolders[k] = (subfolders[k] || 0) + 1; } }
+      const LIMIT = 80;
+      return {
+        folder: folder || "(vault root)", total: notes.length, subfolders, directly_in_folder: notes.filter((n) => !n.path.slice(base).includes("/")).length,
+        notes: notes.slice(0, LIMIT).map((n) => ({ path: n.path, name: n.name, type: n.data.type, status: n.data.status, due: n.data.due, updated: n.data.updated })),
+        ...(notes.length > LIMIT ? { truncated: `showing ${LIMIT} of ${notes.length}; use the counts above, or list a sub-folder` } : {}),
+      };
     }
     case "read_note": {
       const rel = vault.rel(vault.resolve(input.path));
@@ -350,6 +359,7 @@ export class Agent {
 
 function summarize(out) {
   if (Array.isArray(out)) return `${out.length} result${out.length === 1 ? "" : "s"}`;
+  if (out && typeof out.total === "number") return `${out.total} notes`;
   if (out && typeof out === "object") {
     const v = out.written || out.appended || out.path || out.file;
     if (v) return String(v);
